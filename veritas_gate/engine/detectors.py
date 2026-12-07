@@ -1,0 +1,151 @@
+"""PII and secret detectors with real checksum validation (stdlib only).
+
+Every detector returns spans; a span is accepted only when its validator agrees (IBAN mod-97, TCKN mod-11,
+Luhn card, JWT header shape), so dates, version numbers and money amounts are never touched.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+HIGH_RISK_KINDS = frozenset({"APIKEY", "JWT", "PEM", "CARD", "IBAN", "TCKN"})
+ALL_KINDS = ("PEM", "JWT", "APIKEY", "IBAN", "CARD", "TCKN", "EMAIL", "PHONE")
+PRIORITY = {"PEM": 100, "JWT": 95, "APIKEY": 90, "IBAN": 85, "CARD": 80, "TCKN": 75, "EMAIL": 60, "PHONE": 50}
+
+
+@dataclass(frozen=True)
+class Detection:
+    kind: str
+    start: int
+    end: int
+    value: str
+
+
+# ---------------------------------------------------------------- validators
+def iban_valid(raw: str) -> bool:
+    iban = re.sub(r"\s+", "", raw).upper()
+    if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}", iban):
+        return False
+    if iban.startswith("TR") and len(iban) != 26:
+        return False
+    rearranged = iban[4:] + iban[:4]
+    digits = "".join(str(int(ch, 36)) for ch in rearranged)
+    return int(digits) % 97 == 1
+
+
+def tckn_valid(raw: str) -> bool:
+    if not re.fullmatch(r"[1-9]\d{10}", raw):
+        return False
+    d = [int(ch) for ch in raw]
+    tenth = ((d[0] + d[2] + d[4] + d[6] + d[8]) * 7 - (d[1] + d[3] + d[5] + d[7])) % 10
+    return d[9] == tenth and d[10] == sum(d[:10]) % 10
+
+
+def luhn_valid(digits: str) -> bool:
+    if not digits.isdigit() or not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for index, ch in enumerate(reversed(digits)):
+        n = int(ch)
+        if index % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def jwt_valid(raw: str) -> bool:
+    try:
+        header = raw.split(".")[0]
+        decoded = base64.urlsafe_b64decode(header + "=" * (-len(header) % 4))
+        return isinstance(json.loads(decoded), dict) and "alg" in json.loads(decoded)
+    except (ValueError, UnicodeDecodeError):
+        return False
+
+
+def phone_valid(raw: str) -> bool:
+    digits = re.sub(r"\D", "", raw)
+    if raw.startswith("+"):
+        return 8 <= len(digits) <= 15
+    return len(digits) == 11 and digits.startswith("05")
+
+
+# ---------------------------------------------------------------- detectors
+_RE_PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?")
+_RE_JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}")
+_RE_KEYS = (
+    re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"),                       # OpenAI / Anthropic (sk-proj-, sk-ant-)
+    re.compile(r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}"),                    # GitHub classic tokens
+    re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,}"),                   # GitHub fine-grained
+    re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}"),                         # Google API
+    re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])"),             # AWS access key id
+    re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"),                    # Slack
+    re.compile(r"(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),           # Stripe
+)
+_RE_BEARER = re.compile(r"\bBearer\s+([A-Za-z0-9._~+/=-]{16,})")
+_RE_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{2,4}){3,8}(?![A-Za-z0-9])")
+_RE_CARD = re.compile(r"(?<!\d)\d{1,4}(?:[ -]\d{1,4}){2,6}(?!\d)|(?<!\d)\d{13,19}(?!\d)")
+_RE_TCKN = re.compile(r"(?<![\d+-])(?<!\d[.,])[1-9]\d{10}(?!\d|[.,]\d)")
+_RE_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,16}(?![A-Za-z0-9-])")
+_RE_PHONE = re.compile(
+    r"(?<![\w+])(\+[1-9]\d{7,14}(?!\d)"                                             # compact E.164
+    r"|\+[1-9]\d{0,2}(?:[\s.-]?\(?\d{1,4}\)?){2,5}(?!\d)"                           # spaced / dotted / dashed international
+    r"|0\s?\(?5\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d))"                 # Turkish national mobile
+)
+
+
+def _groups(match: re.Match, text: str, pattern: re.Pattern) -> list[tuple[int, int]]:
+    return [(m.start(), m.end()) for m in re.finditer(pattern, text[match.start():match.end()])]
+
+
+def _windowed(text: str, regex: re.Pattern, group_re: re.Pattern, check: Callable[[str], bool], kind: str) -> list[Detection]:
+    """Try the longest run of groups first, then shorter ones, so a valid value next to extra digits is still found."""
+    found: list[Detection] = []
+    for match in regex.finditer(text):
+        base = match.start()
+        spans = [(base + a, base + b) for a, b in _groups(match, text, group_re)]
+        accepted = False
+        for i in range(len(spans)):
+            for j in range(len(spans), i, -1):
+                candidate = text[spans[i][0]:spans[j - 1][1]]
+                if check(candidate):
+                    found.append(Detection(kind, spans[i][0], spans[j - 1][1], candidate))
+                    accepted = True
+                    break
+            if accepted:
+                break
+    return found
+
+
+def _card_ok(candidate: str) -> bool:
+    return luhn_valid(re.sub(r"[ -]", "", candidate))
+
+
+def detect(text: str) -> list[Detection]:
+    """All accepted, non-overlapping detections in text order (higher priority wins an overlap)."""
+    raw: list[Detection] = []
+    for match in _RE_PEM.finditer(text):
+        raw.append(Detection("PEM", match.start(), match.end(), match.group(0)))
+    for match in _RE_JWT.finditer(text):
+        if jwt_valid(match.group(0)):
+            raw.append(Detection("JWT", match.start(), match.end(), match.group(0)))
+    for regex in _RE_KEYS:
+        raw.extend(Detection("APIKEY", m.start(), m.end(), m.group(0)) for m in regex.finditer(text))
+    raw.extend(Detection("APIKEY", m.start(1), m.end(1), m.group(1)) for m in _RE_BEARER.finditer(text))
+    raw.extend(_windowed(text, _RE_IBAN, re.compile(r"[A-Z0-9]+"), iban_valid, "IBAN"))
+    raw.extend(_windowed(text, _RE_CARD, re.compile(r"\d+"), _card_ok, "CARD"))
+    raw.extend(Detection("TCKN", m.start(), m.end(), m.group(0)) for m in _RE_TCKN.finditer(text) if tckn_valid(m.group(0)))
+    raw.extend(Detection("EMAIL", m.start(), m.end(), m.group(0)) for m in _RE_EMAIL.finditer(text))
+    raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))
+
+    raw.sort(key=lambda d: (-PRIORITY[d.kind], -(d.end - d.start), d.start))
+    chosen: list[Detection] = []
+    for item in raw:
+        if all(item.end <= other.start or item.start >= other.end for other in chosen):
+            chosen.append(item)
+    chosen.sort(key=lambda d: d.start)
+    return chosen

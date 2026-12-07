@@ -1,0 +1,16 @@
+.env*
+secrets/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.pem
+*.key
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+artifacts/
+dist/
+build/
+*.egg-info/

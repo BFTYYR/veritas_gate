@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>VERITAS-GATE Kokpit</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/cockpit.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      <h1>VERITAS-GATE</h1>
+    </div>
+    <p id="health" class="badge" data-state="unknown" role="status"><span class="dot"></span><span id="health-text">Bağlanıyor…</span></p>
+  </header>
+
+  <main class="wrap">
+    <section aria-labelledby="h-stats">
+      <h2 id="h-stats">Canlı durum</h2>
+      <dl class="stats">
+        <div class="stat"><dt>Engellenen istek</dt><dd id="stat-blocked">0</dd></div>
+        <div class="stat"><dt>Etkisizleştirilen veri</dt><dd id="stat-entities">0</dd></div>
+        <div class="stat"><dt>İşlenen istek</dt><dd id="stat-requests">0</dd></div>
+        <div class="stat"><dt>Defter kaydı</dt><dd id="stat-ledger">0</dd></div>
+      </dl>
+    </section>
+
+    <section aria-labelledby="h-mode">
+      <h2 id="h-mode">Koruma modu</h2>
+      <div class="modes" role="group" aria-label="Koruma modu">
+        <button type="button" class="mode" data-mode="AUDIT_ONLY" aria-pressed="false"><strong>Yalnız denetle</strong><span>Tespit eder, kaydeder, değiştirmez</span></button>
+        <button type="button" class="mode" data-mode="REDACT_FORWARD" aria-pressed="false"><strong>Maskele ve ilet</strong><span>Gideni jetona çevirir, yanıtı geri çözer</span></button>
+        <button type="button" class="mode" data-mode="BLOCK_ON_LEAK" aria-pressed="false"><strong>Sızıntıda engelle</strong><span>Yüksek riskli sırda dışarı çıkışı keser</span></button>
+      </div>
+      <p id="mode-note" class="note" role="status"></p>
+    </section>
+
+    <section aria-labelledby="h-lab">
+      <h2 id="h-lab">Önce / Sonra deney kutusu</h2>
+      <label class="field" for="lab-input">Gönderilecek metin</label>
+      <textarea id="lab-input" rows="5" spellcheck="false" placeholder="Hassas veri içeren bir metin yapıştırın"></textarea>
+      <div class="actions">
+        <button type="button" id="lab-run" class="btn primary">Maskele ve geri çöz</button>
+        <button type="button" id="lab-sample" class="btn">Örnek yükle</button>
+      </div>
+      <div class="pair">
+        <div><h3>Dışarı giden (maskeli)</h3><pre id="lab-masked" class="out" aria-live="polite"></pre></div>
+        <div><h3>Geri çözülen yanıt</h3><pre id="lab-restored" class="out" aria-live="polite"></pre></div>
+      </div>
+      <ul id="lab-counts" class="chips" aria-label="Bulunan veri türleri"></ul>
+    </section>
+
+    <section aria-labelledby="h-chain">
+      <h2 id="h-chain">Denetim zinciri</h2>
+      <p class="note">Her kayıt öncekinin SHA-256 özetine bağlıdır. Tek satır değişirse zincir bozulur.</p>
+      <div class="actions"><button type="button" id="chain-verify" class="btn primary">Zincir bütünlüğünü doğrula</button></div>
+      <p id="chain-result" class="verdict" data-state="idle" role="status">Henüz doğrulanmadı.</p>
+    </section>
+  </main>
+  <script src="/cockpit.js"></script>
+</body>
+</html>

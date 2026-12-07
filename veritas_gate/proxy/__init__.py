@@ -1,0 +1,1 @@
+"""VERITAS-GATE proxy package."""

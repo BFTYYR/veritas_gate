@@ -1,0 +1,195 @@
+"""VERITAS-GATE command line: serve | sanitize | clipboard | verify-chain | doctor | export-report."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from veritas_gate import __version__
+from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
+from veritas_gate.audit.ledger import MODES, Ledger
+from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
+from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
+
+EXIT_OK, EXIT_ERROR, EXIT_TAMPER = 0, 1, 2
+
+
+def _ledger(args: argparse.Namespace) -> Ledger:
+    return Ledger(args.ledger) if args.ledger else Ledger()
+
+
+def _read_input(args: argparse.Namespace) -> str:
+    if args.text is not None:
+        return args.text
+    if args.file:
+        return Path(args.file).read_text(encoding="utf-8")
+    return sys.stdin.read()
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("VERITAS_GATE_TOKEN") or None
+    config = ProxyConfig(host=args.host, port=args.port, mode=args.mode, token=token, token_mode=args.token_mode,
+                         ledger_path=Path(args.ledger) if args.ledger else None)
+    serve(config)
+    return EXIT_OK
+
+
+def cmd_sanitize(args: argparse.Namespace) -> int:
+    vault = SessionVault(args.token_mode)
+    original = _read_input(args)
+    result = tokenize_text(original, vault)
+    if args.json:
+        print(json.dumps({"sanitized": result.text, "counts": result.counts, "round_trip_ok": detokenize_text(result.text, vault) == original}, ensure_ascii=False))
+    else:
+        sys.stdout.write(result.text)
+        print(f"\n[veritas-gate] {sum(result.counts.values())} value(s) tokenized: {json.dumps(result.counts)}", file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_clipboard(args: argparse.Namespace) -> int:
+    try:
+        backend = WindowsClipboard()
+    except OSError as exc:
+        print(f"clipboard unavailable: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    guard = ClipboardGuard(backend, vault=SessionVault(args.token_mode), ledger=_ledger(args))
+    if args.action == "mask":
+        result = guard.mask_clipboard()
+        print(json.dumps({"changed": result.changed, "counts": result.counts, "history_purged": result.history_purged}))
+        return EXIT_OK
+    deadline = time.monotonic() + args.seconds if args.seconds else None
+    print("watching the clipboard (Ctrl+C to stop): sensitive text is masked, our own tokens are restored", file=sys.stderr)
+    try:
+        while deadline is None or time.monotonic() < deadline:
+            result = guard.step()
+            if result.changed:
+                print(json.dumps({"changed": True, "counts": result.counts}))
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        pass
+    return EXIT_OK
+
+
+def cmd_verify_chain(args: argparse.Namespace) -> int:
+    result = _ledger(args).verify_chain(args.anchor)
+    print(json.dumps({"status": result.status, "entries": result.entries, "head_hash": result.head_hash,
+                      "first_bad_seq": result.first_bad_seq, "reason": result.reason}))
+    return EXIT_OK if result.ok else EXIT_TAMPER
+
+
+def _free_port(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        return probe.connect_ex((host, port)) != 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    checks: list[tuple[str, bool, str]] = [("python >= 3.12", sys.version_info >= (3, 12), sys.version.split()[0])]
+    ledger = _ledger(args)
+    chain = ledger.verify_chain()
+    checks.append(("ledger writable", os.access(ledger.path.parent, os.W_OK), str(ledger.path)))
+    checks.append(("ledger chain intact", chain.ok, f"{chain.entries} entries, {chain.status}"))
+    checks.append(("port free", _free_port("127.0.0.1", args.port), f"127.0.0.1:{args.port}"))
+    with tempfile.TemporaryDirectory() as scratch:
+        probe = Ledger(Path(scratch) / "probe.db")
+        probe.append(session_id="doctor", provider="cli", mode="AUDIT_ONLY", counts={}, action="ALLOWED")
+        checks.append(("ledger round trip", probe.verify_chain().ok, "append + verify"))
+    try:
+        WindowsClipboard()
+        checks.append(("clipboard backend", True, "windows"))
+    except OSError as exc:
+        checks.append(("clipboard backend", False, str(exc)))
+    width = max(len(name) for name, _, _ in checks)
+    for name, ok, detail in checks:
+        print(f"{'PASS' if ok else 'FAIL'}  {name:<{width}}  {detail}")
+    return EXIT_OK if all(ok for _, ok, _ in checks) else EXIT_ERROR
+
+
+def build_report(ledger: Ledger) -> dict:
+    chain = ledger.verify_chain()
+    return {
+        "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tool": f"veritas-gate {__version__}",
+        "chain": {"status": chain.status, "entries": chain.entries, "head_hash": chain.head_hash, "reason": chain.reason},
+        "summary": ledger.summary(),
+        "data_protection_note": (
+            "The ledger stores only timestamps, session identifiers, provider names, policy modes, per-kind entity counts and "
+            "SHA-256 chain hashes. It contains no personal data and no secrets (KVKK / GDPR data minimisation). Keep head_hash "
+            "outside this machine to detect removal of the newest entries."
+        ),
+    }
+
+
+def cmd_export_report(args: argparse.Namespace) -> int:
+    report = build_report(_ledger(args))
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        scratch = target.with_suffix(target.suffix + ".tmp")
+        scratch.write_text(text, encoding="utf-8")
+        os.replace(scratch, target)
+        print(f"report written: {target}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="veritas_gate", description="VERITAS-GATE: local zero-leak LLM privacy proxy")
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--ledger", default=None, help="ledger database path (default ~/.veritas_gate/ledger.db)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    serve_p = sub.add_parser("serve", help="start the proxy and cockpit on 127.0.0.1")
+    serve_p.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
+    serve_p.add_argument("--port", type=int, default=8787)
+    serve_p.add_argument("--mode", default="REDACT_FORWARD", choices=MODES)
+    serve_p.add_argument("--token", default=None, help="optional local bearer token (or env VERITAS_GATE_TOKEN)")
+    serve_p.add_argument("--token-mode", default="token", choices=["token", "fpe"])
+    serve_p.set_defaults(run=cmd_serve)
+
+    san = sub.add_parser("sanitize", help="tokenize text from --text, --file or stdin")
+    san.add_argument("--text")
+    san.add_argument("--file")
+    san.add_argument("--token-mode", default="token", choices=["token", "fpe"])
+    san.add_argument("--json", action="store_true")
+    san.set_defaults(run=cmd_sanitize)
+
+    clip = sub.add_parser("clipboard", help="mask the Windows clipboard once, or watch it")
+    clip.add_argument("action", choices=["mask", "watch"])
+    clip.add_argument("--interval", type=float, default=0.5)
+    clip.add_argument("--seconds", type=float, default=0.0, help="stop watching after this many seconds (0 = until Ctrl+C)")
+    clip.add_argument("--token-mode", default="token", choices=["token", "fpe"])
+    clip.set_defaults(run=cmd_clipboard)
+
+    ver = sub.add_parser("verify-chain", help="verify the audit ledger hash chain (exit 2 on tampering)")
+    ver.add_argument("--anchor", default=None, help="externally kept head hash")
+    ver.set_defaults(run=cmd_verify_chain)
+
+    doc = sub.add_parser("doctor", help="self-check")
+    doc.add_argument("--port", type=int, default=8787)
+    doc.set_defaults(run=cmd_doctor)
+
+    exp = sub.add_parser("export-report", help="KVKK/GDPR summary report (counts only, no secrets)")
+    exp.add_argument("--out", default=None)
+    exp.set_defaults(run=cmd_export_report)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
