@@ -128,6 +128,21 @@ class SessionVault:
     def __len__(self) -> int:
         return len(self._to_real)
 
+    def export_state(self) -> dict:
+        """Everything needed to restore values later (used by the file CLI). Contains the real values: treat as secret."""
+        return {"version": 1, "mode": self.mode, "session_id": self.session_id, "key": self._key.hex(), "counters": dict(self._counters),
+                "pairs": {token: [self._kinds[token], real] for token, real in self._to_real.items()}}
+
+    @classmethod
+    def from_state(cls, state: dict) -> SessionVault:
+        vault = cls(mode=state["mode"], session_id=state["session_id"])
+        vault._key = bytes.fromhex(state["key"])
+        vault._counters = {str(k): int(v) for k, v in state["counters"].items()}
+        for token, (kind, real) in state["pairs"].items():
+            vault._to_real[token], vault._kinds[token] = real, kind
+            vault._by_fingerprint[vault._fingerprint(kind, real)] = token
+        return vault
+
 
 @dataclass(frozen=True)
 class TokenizeResult:

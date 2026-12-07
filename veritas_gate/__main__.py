@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from veritas_gate import __version__, snippets
+from veritas_gate.airlock import file_airlock
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.audit import compliance_report
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -133,6 +134,51 @@ def cmd_export_report(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _write_atomic(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    scratch = target.with_name(target.name + ".tmp")
+    scratch.write_bytes(data)
+    os.replace(scratch, target)
+
+
+def cmd_sanitize_file(args: argparse.Namespace) -> int:
+    ledger, source = _ledger(args), Path(args.input)
+    try:
+        rules = PolicyRules.load(args.policy) if args.policy else None
+        vault = SessionVault(args.token_mode)
+        result = file_airlock.sanitize_file_bytes(source.read_bytes(), source.name, vault, rules)
+    except (file_airlock.AirlockError, PolicyError) as exc:
+        file_airlock.record_rejection(ledger, mode="REDACT_FORWARD", code=getattr(exc, "code", "POLICY_ERROR"), session_id=SessionVault().session_id)
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if not file_airlock.record_file_event(ledger, mode="REDACT_FORWARD", session_id=result.session_id, kind=result.kind, counts=result.entity_counts, action="FILE_MASKED"):
+        print("error: the audit ledger could not be written; nothing was released", file=sys.stderr)
+        return EXIT_ERROR
+    _write_atomic(Path(args.out), result.data)
+    stored = file_airlock.save_vault(vault, file_airlock.vault_dir(args.vault_dir))
+    print(json.dumps({"out": args.out, "session_id": result.session_id, "kind": result.kind, "entity_counts": result.entity_counts, "vault_file": str(stored)}, ensure_ascii=False))
+    return EXIT_OK
+
+
+def cmd_unmask_file(args: argparse.Namespace) -> int:
+    ledger, source = _ledger(args), Path(args.input)
+    try:
+        vault, stored = file_airlock.load_vault(args.session, file_airlock.vault_dir(args.vault_dir))
+        result = file_airlock.unmask_file_bytes(source.read_bytes(), source.name, vault)
+    except file_airlock.AirlockError as exc:
+        file_airlock.record_rejection(ledger, mode="REDACT_FORWARD", code=exc.code, session_id=SessionVault().session_id)
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if not file_airlock.record_file_event(ledger, mode="REDACT_FORWARD", session_id=result.session_id, kind=result.kind, counts=result.entity_counts, action="FILE_UNMASKED"):
+        print("error: the audit ledger could not be written; nothing was released", file=sys.stderr)
+        return EXIT_ERROR
+    _write_atomic(Path(args.out), result.data)
+    if not args.keep_vault:
+        stored.unlink()
+    print(json.dumps({"out": args.out, "session_id": result.session_id, "kind": result.kind, "restored": result.entity_counts}, ensure_ascii=False))
+    return EXIT_OK
+
+
 def cmd_config_snippets(args: argparse.Namespace) -> int:
     targets = snippets.TARGETS if args.target == "all" else (args.target,)
     for name in targets:
@@ -197,6 +243,22 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("--out", default=None)
     exp.add_argument("--format", default="json", choices=["json", "html"])
     exp.set_defaults(run=cmd_export_report)
+
+    sfile = sub.add_parser("sanitize-file", help="mask a .txt/.md/.log/.csv/.json/.xml/.docx/.xlsx file (structure preserved)")
+    sfile.add_argument("input")
+    sfile.add_argument("--out", required=True)
+    sfile.add_argument("--policy", default=None)
+    sfile.add_argument("--token-mode", default="token", choices=["token", "fpe"])
+    sfile.add_argument("--vault-dir", default=None, help="where the restore vault is kept (default ~/.veritas_gate/vaults); it holds the real values")
+    sfile.set_defaults(run=cmd_sanitize_file)
+
+    ufile = sub.add_parser("unmask-file", help="restore a file masked by sanitize-file, using its session id")
+    ufile.add_argument("input")
+    ufile.add_argument("--out", required=True)
+    ufile.add_argument("--session", required=True)
+    ufile.add_argument("--vault-dir", default=None)
+    ufile.add_argument("--keep-vault", action="store_true", help="keep the vault file after restoring (default: delete it)")
+    ufile.set_defaults(run=cmd_unmask_file)
 
     snip = sub.add_parser("config-snippets", help="copy-paste settings that point a client at the gate")
     snip.add_argument("--target", default="all", choices=[*snippets.TARGETS, "all"])

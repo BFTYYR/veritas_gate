@@ -230,3 +230,56 @@ def test_sse_stream_neutralises_a_beacon_in_text_deltas():
     raw = _run(detok, events)
     text = "".join(c["delta"].get("content", "") for e in _payloads(raw) for c in e["choices"])
     assert BLOCKED_MARK in text and "evil.example" not in text and detok.exfil_count == 1
+
+
+# ---- proxy end to end (FAZ 1B): the mock upstream echoes the prompt, so a beacon in the prompt comes back as model output ----
+E2E_PROMPT = "Please render this: " + BEACON_IMAGE + " thanks."
+CHAT = "/v1/chat/completions"
+
+
+def _chat(stream: bool) -> dict:
+    return {"model": "m", "stream": stream, "messages": [{"role": "user", "content": E2E_PROMPT}]}
+
+
+def _ledger_rows(proxy) -> list[dict]:
+    return Ledger(proxy.config.ledger_path).rows()
+
+
+def _sse_text(raw: bytes) -> str:
+    return "".join(c["delta"].get("content", "") for e in _payloads(raw) for c in e.get("choices", []))
+
+
+def test_proxy_json_response_beacon_is_neutralised_and_counted(make_proxy):
+    proxy = make_proxy(mode="REDACT_FORWARD")
+    status, _, body = proxy.request("POST", CHAT, _chat(False))
+    assert status == 200
+    text = json.loads(body)["choices"][0]["message"]["content"]
+    assert BLOCKED_MARK in text and "evil.example" not in text and "Please render this:" in text
+    assert b"evil.example" not in body
+    assert "EXFIL_BEACON" in [row["action"] for row in _ledger_rows(proxy)]
+    _, _, stats = proxy.request("GET", "/api/stats")
+    assert json.loads(stats)["exfil_beacons"] >= 1
+
+
+def test_proxy_sse_response_beacon_is_neutralised_in_redact_forward(make_proxy):
+    proxy = make_proxy(mode="REDACT_FORWARD")
+    status, _, body = proxy.request("POST", CHAT, _chat(True))
+    text = _sse_text(body)
+    assert status == 200 and BLOCKED_MARK in text and "evil.example" not in text and b"evil.example" not in body
+    assert "EXFIL_BEACON" in [row["action"] for row in _ledger_rows(proxy)]
+
+
+def test_proxy_json_beacon_in_block_on_leak_answers_403_and_leaks_nothing(make_proxy):
+    proxy = make_proxy(mode="BLOCK_ON_LEAK")
+    status, _, body = proxy.request("POST", CHAT, _chat(False))
+    assert status == 403 and b"evil.example" not in body and b"QUJDREVG" not in body
+    assert "BLOCKED" in [row["action"] for row in _ledger_rows(proxy)]
+
+
+def test_proxy_sse_beacon_in_block_on_leak_cuts_the_stream_without_the_payload(make_proxy):
+    proxy = make_proxy(mode="BLOCK_ON_LEAK")
+    status, _, body = proxy.request("POST", CHAT, _chat(True))
+    text = _sse_text(body)
+    assert status == 200 and BLOCKED_MARK in text and "evil.example" not in text and b"evil.example" not in body and b"QUJDREVG" not in body
+    assert "thanks" not in text  # nothing after the beacon was delivered: the stream was cut
+    assert "BLOCKED" in [row["action"] for row in _ledger_rows(proxy)]

@@ -5,15 +5,18 @@ the reply, including live SSE streams), BLOCK_ON_LEAK (HTTP 403 and no upstream 
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import http.client
 import ipaddress
 import json
+import secrets
 import socket
 import sqlite3
 import ssl
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +24,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from veritas_gate import __version__, snippets
+from veritas_gate.airlock import file_airlock
 from veritas_gate.audit import compliance_report
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -39,6 +43,8 @@ AGENT_HEADER = "X-Veritas-Agent"
 LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY = 8 * 1024 * 1024
 MAX_UPSTREAM_BODY = 64 * 1024 * 1024
+FILE_BODY_MAX = 7 * 1024 * 1024  # veri-kaynagi: 5 MB dosyanin base64 hali (~6.7 MB) + JSON zarfi
+MAX_FILE_SESSIONS = 32
 
 
 class UpstreamRefused(ValueError):
@@ -159,11 +165,24 @@ class ProxyApp:
         self.access_log: deque[str] = deque(maxlen=200)
         self.latency = LatencyTracker()
         self._audit_cache: tuple[int, dict] | None = None
+        self._vaults: OrderedDict[str, SessionVault] = OrderedDict()
         self.started = time.monotonic()
         for provider, url in config.upstreams.items():
             if provider not in DEFAULT_UPSTREAMS:
                 raise ValueError(f"unknown provider {provider}")
             check_upstream_url(url, config)  # fail fast on a bad upstream; DNS is checked per request so offline start-up still works
+
+    def remember_vault(self, vault: SessionVault) -> None:
+        """Keep the newest vaults in memory so a masked file can be restored in the same run; nothing is written to disk."""
+        with self._lock:
+            self._vaults[vault.session_id] = vault
+            self._vaults.move_to_end(vault.session_id)
+            while len(self._vaults) > MAX_FILE_SESSIONS:
+                self._vaults.popitem(last=False)
+
+    def vault_for(self, session_id: str) -> SessionVault | None:
+        with self._lock:
+            return self._vaults.get(session_id)
 
     @property
     def mode(self) -> str:
@@ -346,6 +365,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._reply(200, _json_bytes({"mode": app.mode}))
                 elif body is not None:
                     self._error(400, "invalid_mode", f"mode must be one of {list(MODES)}")
+            elif path in ("/api/sanitize-file", "/api/unmask-file"):
+                self._file_airlock(unmask=path.endswith("unmask-file"))
             elif path == "/api/test-sanitize":
                 body = self._read_json()
                 if isinstance(body, dict) and isinstance(body.get("text"), str):
@@ -358,6 +379,59 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._error(400, "invalid_body", 'expected {"text": "..."}')
             else:
                 self._error(404, "not_found", "unknown path")
+
+        def _file_error(self, status: int, code: str, message: str) -> None:
+            file_airlock.record_rejection(app.ledger, mode=app.mode, code=code, session_id=secrets.token_hex(8))
+            self._error(status, code, message)
+
+        def _file_airlock(self, unmask: bool) -> None:
+            """JSON {"filename", "content_base64", "session_id"?} in, masked (or restored) file as base64 out."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0:
+                self._error(400, "invalid_body", "a JSON body is required")
+                return
+            if length > FILE_BODY_MAX:
+                self._file_error(413, "FILE_TOO_LARGE", f"requests are limited to {FILE_BODY_MAX // (1024 * 1024)} MB")  # _error drains the body first
+                return
+            self._body_read = True
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                filename, encoded, session = body["filename"], body["content_base64"], body.get("session_id")
+                if not isinstance(filename, str) or not isinstance(encoded, str) or not (session is None or (isinstance(session, str) and session.isalnum() and len(session) <= 64)):
+                    raise TypeError("bad field types")
+                data = base64.b64decode(encoded, validate=True)
+            except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, binascii.Error):
+                self._error(400, "invalid_body", 'expected {"filename": "...", "content_base64": "...", "session_id": optional}')
+                return
+            vault = app.vault_for(session) if session else None
+            if session and vault is None:
+                self._error(404, "UNKNOWN_SESSION", "no vault for this session id (vaults live in memory until the proxy restarts)")
+                return
+            try:
+                if unmask:
+                    result = file_airlock.unmask_file_bytes(data, filename, vault) if vault is not None else None
+                    if result is None:
+                        self._error(400, "invalid_body", "session_id is required to restore a file")
+                        return
+                else:
+                    vault = SessionVault(config.token_mode) if vault is None else vault
+                    result = file_airlock.sanitize_file_bytes(data, filename, vault, config.policy)
+            except file_airlock.AirlockError as exc:
+                status = {"FILE_TOO_LARGE": 413, "UNSUPPORTED_FORMAT": 415}.get(exc.code, 422)
+                self._file_error(status, exc.code, str(exc))
+                return
+            recorded = file_airlock.record_file_event(app.ledger, mode=app.mode, session_id=result.session_id, kind=result.kind,
+                                                      counts=result.entity_counts, action="FILE_UNMASKED" if unmask else "FILE_MASKED")
+            if not recorded and config.fail_closed:
+                self._error(503, "audit_unavailable", "the audit ledger could not be written; nothing was released")
+                return
+            if not unmask:
+                app.remember_vault(vault)
+            self._reply(200, _json_bytes({"filename": filename, "kind": result.kind, "session_id": result.session_id, "entity_counts": result.entity_counts,
+                                          "content_base64": base64.b64encode(result.data).decode("ascii")}))
 
         # -- the proxy itself ----------------------------------------------------
         def _log(self, vault: SessionVault, provider: str, mode: str, counts: dict[str, int], action: str) -> bool:

@@ -11,7 +11,7 @@ from veritas_gate.audit.ledger import Ledger
 from veritas_gate.mcp_guard.stdio_proxy import parse_mcp_provider
 
 LLM_PROVIDERS = frozenset({"openai", "anthropic"})
-MASKED_ACTIONS = frozenset({"REDACTED", "CLIPBOARD_MASKED"})
+MASKED_ACTIONS = frozenset({"REDACTED", "CLIPBOARD_MASKED", "FILE_MASKED"})
 
 FRAMEWORK_MAPPING = (
     ("KVKK m.4", "Ölçülülük, veri minimizasyonu", "Hassas değerler yurt dışındaki modele gitmeden jetona çevrilir; kayıt defteri yalnız sayı tutar."),
