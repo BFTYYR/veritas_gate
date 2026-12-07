@@ -25,12 +25,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
-from veritas_gate.audit import compliance_report
+from veritas_gate.audit import compliance_report, siem_exporter
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.engine import exfil_guard
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, tokenize_json
+from veritas_gate.policy.budget_guard import QuotaTracker, provider_host_allowed
 from veritas_gate.policy.rules import PolicyRules
 from veritas_gate.proxy.sse import SSEDetokenizer
 from veritas_gate.web import cockpit
@@ -166,6 +167,7 @@ class ProxyApp:
         self.latency = LatencyTracker()
         self._audit_cache: tuple[int, dict] | None = None
         self._vaults: OrderedDict[str, SessionVault] = OrderedDict()
+        self.quotas = QuotaTracker()
         self.started = time.monotonic()
         for provider, url in config.upstreams.items():
             if provider not in DEFAULT_UPSTREAMS:
@@ -347,6 +349,13 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 else:
                     data, kind = compliance_report.render_json(report).encode("utf-8"), "application/json; charset=utf-8"
                 self._reply(200, data, kind, {"Content-Disposition": f'attachment; filename="veritas_gate_audit_report.{fmt}"'})
+            elif path == "/api/export-siem":
+                fmt = (parse_qs(urlsplit(self.path).query).get("format") or ["ocsf"])[0]
+                if fmt not in ("ocsf", "cef"):
+                    self._error(400, "invalid_format", "format must be ocsf or cef")
+                else:
+                    text, content_type = siem_exporter.export(app.ledger, fmt, __version__)
+                    self._reply(200, text.encode("utf-8"), content_type, {"Content-Disposition": f'attachment; filename="veritas_gate_{fmt}.{"jsonl" if fmt == "ocsf" else "cef"}"'})
             elif path == "/api/snippets":
                 self._reply(200, _json_bytes({"targets": snippets.render_all(host="127.0.0.1", port=self.server.server_address[1]), "labels": snippets.LABELS}))
             else:
@@ -449,6 +458,15 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             rules = config.policy
             mode = rules.mode_for(self.headers.get(AGENT_HEADER), app.mode) if rules else app.mode
             vault = SessionVault(config.token_mode)
+            if not provider_host_allowed(rules, config.upstreams[provider]):  # shadow-AI: nothing is screened, nothing is sent
+                self._log(vault, provider, mode, {}, "PROVIDER_DENIED")
+                self._error(403, "VERITAS_PROVIDER_DENIED", "this LLM provider host is not on the allowed_upstream_hosts list")
+                return
+            verdict = app.quotas.check(rules, self.headers.get(AGENT_HEADER), int(self.headers.get("Content-Length") or 0))
+            if not verdict.allowed:
+                self._log(vault, provider, mode, {}, "QUOTA_EXCEEDED")
+                self._error(429, "VERITAS_QUOTA_EXCEEDED", f"agent quota exceeded ({verdict.reason}: {verdict.used}/{verdict.limit})")
+                return
             try:
                 outgoing, counts, action, blocked = screen_body(body, mode, vault, rules)
             except (RecursionError, ValueError):

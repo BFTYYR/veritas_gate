@@ -154,7 +154,7 @@ def test_exact_terms_match_case_insensitively_on_word_boundaries():
 def test_custom_patterns_and_describe_never_reveal_terms():
     rules = PolicyRules.from_dict({"exact_terms": ["Gizli Ad"], "custom_patterns": [{"name": "ticket", "pattern": r"VG-\d{5}"}], "agents": {"Support-Bot": "BLOCK_ON_LEAK"}})
     assert [d.value for d in rules.find("bkz vg-12345 ve VG-99999")] == ["vg-12345", "VG-99999"]
-    assert rules.describe() == {"exact_terms": 1, "custom_patterns": 1, "agents": {"support-bot": "BLOCK_ON_LEAK"}, "allowed_binaries": []}
+    assert rules.describe() == {"exact_terms": 1, "custom_patterns": 1, "agents": {"support-bot": "BLOCK_ON_LEAK"}, "allowed_binaries": [], "allowed_upstream_hosts": [], "agent_quotas": {}}
     assert "Gizli Ad" not in json.dumps(rules.describe())
     assert rules.mode_for("SUPPORT-BOT", "AUDIT_ONLY") == "BLOCK_ON_LEAK" and rules.mode_for("bad agent!", "AUDIT_ONLY") == "AUDIT_ONLY" and rules.mode_for(None, "AUDIT_ONLY") == "AUDIT_ONLY"
 

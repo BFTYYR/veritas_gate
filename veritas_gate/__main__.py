@@ -13,8 +13,9 @@ from pathlib import Path
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
-from veritas_gate.audit import compliance_report
+from veritas_gate.audit import compliance_report, siem_exporter
 from veritas_gate.audit.ledger import MODES, Ledger
+from veritas_gate.bench import latency_bench
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
 from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
 from veritas_gate.policy.rules import PolicyError, PolicyRules
@@ -179,6 +180,22 @@ def cmd_unmask_file(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_export_siem(args: argparse.Namespace) -> int:
+    text, _ = siem_exporter.export(_ledger(args), args.format, __version__)
+    if args.out:
+        _write_atomic(Path(args.out), text.encode("utf-8"))
+        print(f"{args.format} export written: {args.out}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    report = latency_bench.run_benchmark(args.requests, args.seed)
+    sys.stdout.write(latency_bench.render_json(report) if args.json else latency_bench.render_text(report))
+    return EXIT_OK if report["round_trip_mismatches"] == 0 and report["ledger_chain_ok"] else EXIT_ERROR
+
+
 def cmd_config_snippets(args: argparse.Namespace) -> int:
     targets = snippets.TARGETS if args.target == "all" else (args.target,)
     for name in targets:
@@ -259,6 +276,17 @@ def build_parser() -> argparse.ArgumentParser:
     ufile.add_argument("--vault-dir", default=None)
     ufile.add_argument("--keep-vault", action="store_true", help="keep the vault file after restoring (default: delete it)")
     ufile.set_defaults(run=cmd_unmask_file)
+
+    siem = sub.add_parser("export-siem", help="export the ledger as OCSF 1.9.0 JSONL or ArcSight CEF (counts and hashes only)")
+    siem.add_argument("--format", default="ocsf", choices=["ocsf", "cef"])
+    siem.add_argument("--out", default=None)
+    siem.set_defaults(run=cmd_export_siem)
+
+    bench = sub.add_parser("bench", help="offline latency benchmark: tokenizer + detokenizer + ledger")
+    bench.add_argument("--requests", type=int, default=latency_bench.DEFAULT_REQUESTS)
+    bench.add_argument("--seed", type=int, default=20261207)
+    bench.add_argument("--json", action="store_true")
+    bench.set_defaults(run=cmd_bench)
 
     snip = sub.add_parser("config-snippets", help="copy-paste settings that point a client at the gate")
     snip.add_argument("--target", default="all", choices=[*snippets.TARGETS, "all"])

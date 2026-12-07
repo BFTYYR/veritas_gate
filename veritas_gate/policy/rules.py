@@ -21,6 +21,10 @@ from veritas_gate.engine.detectors import Detection
 MAX_POLICY_BYTES = 256 * 1024
 MAX_TERMS, MAX_PATTERNS, MAX_AGENTS = 500, 50, 100
 MAX_PATTERN_LEN, MAX_QUANTIFIERS, MAX_REPEAT = 200, 12, 200  # veri-kaynagi: ReDoS savunma tavanlari, kurumsal politika dosyasi icin
+HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+QUOTA_KEYS = ("max_requests_per_hour", "max_payload_bytes")
+MAX_HOSTS = 50
+MAX_QUOTA_VALUE = 1_000_000_000  # veri-kaynagi: kota alanlari tam sayi; 1 milyar ustu anlamsiz
 BINARY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$")
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _QUANTIFIED_GROUP = re.compile(r"\(((?:[^()\\]|\\.)*)\)\s*(?:[+*]|\{)")
@@ -57,6 +61,22 @@ def check_pattern(pattern: str) -> re.Pattern:
     return compiled
 
 
+def _parse_quotas(raw: object) -> dict[str, dict[str, int]]:
+    if not isinstance(raw, dict) or len(raw) > MAX_AGENTS:
+        raise PolicyError("agent_quotas must map agent names (or \"*\") to limits")
+    parsed: dict[str, dict[str, int]] = {}
+    for name, limits in raw.items():
+        if name != "*" and not AGENT_RE.match(name):
+            raise PolicyError(f"agent_quotas: {name!r} is not a plain identifier")
+        if not isinstance(limits, dict) or not limits or set(limits) - set(QUOTA_KEYS):
+            raise PolicyError(f"agent_quotas[{name!r}]: use only {', '.join(QUOTA_KEYS)}")
+        for key, value in limits.items():
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_QUOTA_VALUE:
+                raise PolicyError(f"agent_quotas[{name!r}].{key}: a whole number between 1 and {MAX_QUOTA_VALUE}")
+        parsed[name.lower()] = dict(limits)
+    return parsed
+
+
 @dataclass(frozen=True)
 class PolicyRules:
     exact_terms: tuple[str, ...] = ()
@@ -64,6 +84,8 @@ class PolicyRules:
     agents: dict[str, str] = field(default_factory=dict)
     _terms_re: re.Pattern | None = None
     allowed_binaries: tuple[str, ...] = ()
+    allowed_upstream_hosts: tuple[str, ...] = ()
+    agent_quotas: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: object) -> PolicyRules:
@@ -89,12 +111,17 @@ class PolicyRules:
         binaries = data.get("allowed_binaries", [])
         if not isinstance(binaries, list) or len(binaries) > 20 or any(not isinstance(b, str) or not BINARY_RE.match(b) for b in binaries):
             raise PolicyError("allowed_binaries: up to 20 plain executable names")
+        hosts = data.get("allowed_upstream_hosts", [])
+        if not isinstance(hosts, list) or len(hosts) > MAX_HOSTS or any(not isinstance(h, str) or not HOST_RE.match(h.strip().lower()) for h in hosts):
+            raise PolicyError(f"allowed_upstream_hosts: up to {MAX_HOSTS} plain host names (no scheme, port or wildcard)")
+        quotas = _parse_quotas(data.get("agent_quotas", {}))
         unique = tuple(dict.fromkeys(t.strip() for t in terms))
         terms_re = None
         if unique:
             alternatives = "|".join(re.escape(t) for t in sorted(unique, key=len, reverse=True))
             terms_re = re.compile(r"(?<!\w)(?:" + alternatives + r")(?!\w)", re.IGNORECASE)
-        return cls(unique, tuple(compiled), {k.lower(): v for k, v in agents.items()}, terms_re, tuple(dict.fromkeys(b.lower() for b in binaries)))
+        return cls(unique, tuple(compiled), {k.lower(): v for k, v in agents.items()}, terms_re, tuple(dict.fromkeys(b.lower() for b in binaries)),
+                   tuple(dict.fromkeys(h.strip().lower() for h in hosts)), quotas)
 
     @classmethod
     def load(cls, path: str | Path) -> PolicyRules:
@@ -122,4 +149,5 @@ class PolicyRules:
 
     def describe(self) -> dict:
         """Counts only: the terms themselves are as sensitive as what they protect."""
-        return {"exact_terms": len(self.exact_terms), "custom_patterns": len(self.patterns), "agents": dict(sorted(self.agents.items())), "allowed_binaries": list(self.allowed_binaries)}
+        return {"exact_terms": len(self.exact_terms), "custom_patterns": len(self.patterns), "agents": dict(sorted(self.agents.items())), "allowed_binaries": list(self.allowed_binaries),
+                "allowed_upstream_hosts": list(self.allowed_upstream_hosts), "agent_quotas": {k: dict(v) for k, v in sorted(self.agent_quotas.items())}}
