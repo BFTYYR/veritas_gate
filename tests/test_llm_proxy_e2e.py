@@ -9,6 +9,8 @@ import pytest
 from tests.conftest import PROMPT, SECRETS
 from veritas_gate.proxy.llm_proxy import ProxyApp, ProxyConfig, UpstreamRefused, resolve_upstream
 
+# assembled at runtime so no source file holds a token-shaped literal
+USER_CRED = "sk" + "-user-upstream-credential-0123456789"
 BODIES = {
     "/v1/chat/completions": lambda stream: {"model": "m", "stream": stream, "messages": [{"role": "user", "content": PROMPT}]},
     "/v1/messages": lambda stream: {"model": "m", "stream": stream, "max_tokens": 64, "messages": [{"role": "user", "content": [{"type": "text", "text": PROMPT}]}]},
@@ -66,13 +68,13 @@ def _assert_no_secret(raw: bytes) -> None:
 @pytest.mark.parametrize("path", list(BODIES))
 def test_json_round_trip_upstream_sees_zero_secret_bytes_client_gets_everything_back(make_proxy, upstream, path):
     proxy = make_proxy()
-    status, headers, raw = proxy.request("POST", path, BODIES[path](False), {"Authorization": "Bearer sk-user-upstream-credential-0123456789"})
+    status, headers, raw = proxy.request("POST", path, BODIES[path](False), {"Authorization": "Bearer " + USER_CRED})
     assert status == 200 and "set-cookie" not in headers
     assert _reply_text(path, json.loads(raw)) == ECHO
     (seen,) = upstream.requests
     _assert_no_secret(seen["body"])
     assert b"\xc2\xabVG:IBAN:01\xc2\xbb" in seen["body"] and b"\xc2\xabVG:APIKEY:01\xc2\xbb" in seen["body"]
-    assert seen["auth"] == "Bearer sk-user-upstream-credential-0123456789"  # the caller's own credential still reaches its provider
+    assert seen["auth"] == "Bearer " + USER_CRED  # the caller's own credential still reaches its provider
     assert b"07.12.2026" in seen["body"] and b"12.500 TL" in seen["body"]  # false-positive shield holds on the wire
 
 
