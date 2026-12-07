@@ -234,7 +234,24 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _discard_body(self) -> None:
+            """Read (and drop) an unread request body before answering early; closing with unread data makes Windows reset the connection."""
+            if getattr(self, "_body_read", False):
+                return
+            self._body_read = True
+            try:
+                remaining = min(int(self.headers.get("Content-Length") or 0), MAX_BODY)
+            except ValueError:
+                return
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+
         def _error(self, status: int, code: str, message: str, extra: dict | None = None) -> None:
+            if self.command == "POST":
+                self._discard_body()
             self._reply(status, _json_bytes({"error": {"type": code, "message": message, **(extra or {})}}))
 
         def _local_guard(self, api: bool) -> bool:
@@ -260,6 +277,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             if not 0 < length <= MAX_BODY:
                 self._error(400, "invalid_body", f"body must be 1..{MAX_BODY} bytes")
                 return None
+            self._body_read = True
             try:
                 return json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, ValueError):

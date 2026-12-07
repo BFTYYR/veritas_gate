@@ -182,6 +182,16 @@ def test_local_bearer_token_is_enforced_when_configured(make_proxy, upstream):
     assert proxy.request("GET", "/")[0] == 200  # static cockpit shell loads, its API calls need the token
 
 
+def test_rejected_posts_with_large_bodies_always_get_their_status_back(make_proxy, upstream):
+    """Regression: answering 401/403 without reading the body made Windows reset the connection (WinError 10053) now and then."""
+    proxy = make_proxy(token="local-token-for-this-test")
+    big = {"model": "m", "messages": [{"role": "user", "content": "x" * 300_000}]}
+    assert [proxy.request("POST", "/v1/chat/completions", big)[0] for _ in range(25)] == [401] * 25
+    assert [proxy.request("POST", "/v1/chat/completions", big, {"Host": "evil.example.com"})[0] for _ in range(10)] == [403] * 10
+    assert [proxy.request("POST", "/v1/unknown", big, {"X-VeritasGate-Token": "local-token-for-this-test"})[0] for _ in range(10)] == [404] * 10
+    assert upstream.requests == []
+
+
 def test_bad_bodies_are_rejected_cleanly(make_proxy):
     proxy = make_proxy()
     connection = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
