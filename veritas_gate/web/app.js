@@ -44,11 +44,11 @@
       $("stat-poison").textContent = String(stats.tool_poisoning || 0);
       $("stat-rug").textContent = String(stats.rug_pulls || 0);
       $("stat-beacon").textContent = String(stats.exfil_beacons || 0);
-      await refreshPolicy();
       const lat = stats.latency_ms || {};
       $("lat-p50").textContent = lat.p50 == null ? "–" : lat.p50.toFixed(1);
       $("lat-p95").textContent = lat.p95 == null ? "–" : lat.p95.toFixed(1);
       showMode(stats.mode);
+      await refreshPolicy();  // after the mode is shown: the policy summary must never delay the primary state
     } catch (error) {
       setHealth("down", "Bağlantı yok");
     }
