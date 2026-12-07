@@ -17,12 +17,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
-from veritas_gate import __version__
+from veritas_gate import __version__, snippets
+from veritas_gate.audit import compliance_report
+from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, tokenize_json
+from veritas_gate.policy.rules import PolicyRules
 from veritas_gate.proxy.sse import SSEDetokenizer
 from veritas_gate.web import cockpit
 
@@ -30,6 +34,7 @@ PROVIDER_ROUTES = {"/v1/chat/completions": "openai", "/v1/responses": "openai", 
 DEFAULT_UPSTREAMS = {"openai": "https://api.openai.com", "anthropic": "https://api.anthropic.com"}
 FORWARD_HEADERS = ("authorization", "x-api-key", "anthropic-version", "anthropic-beta", "openai-organization", "openai-project", "accept", "user-agent")
 TOKEN_HEADER = "X-VeritasGate-Token"
+AGENT_HEADER = "X-Veritas-Agent"
 LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY = 8 * 1024 * 1024
 MAX_UPSTREAM_BODY = 64 * 1024 * 1024
@@ -51,6 +56,8 @@ class ProxyConfig:
     allowed_hosts: frozenset[str] = frozenset({"api.openai.com", "api.anthropic.com"})
     allow_loopback_upstream: bool = False  # tests only: lets an explicitly configured 127.0.0.1 mock upstream through
     upstream_timeout: float = 120.0
+    fail_closed: bool = True  # a screening or ledger failure stops the request (503) instead of letting it through
+    policy: PolicyRules | None = None
 
 
 def _is_blocked_address(address: str) -> bool:
@@ -107,6 +114,37 @@ class _PinnedHTTP(http.client.HTTPConnection):
         self.sock = socket.create_connection((self._ip, self.port), self.timeout)
 
 
+def screen_body(body: Any, mode: str, vault: SessionVault, rules: PolicyRules | None) -> tuple[Any, dict[str, int], str, bool]:
+    """Apply the policy mode to a request body: (outgoing body, entity counts, ledger action, blocked?)."""
+    if mode == "REDACT_FORWARD":
+        outgoing, counts = tokenize_json(body, vault, rules=rules)
+        return outgoing, counts, "REDACTED" if counts else "ALLOWED", False
+    counts = scan_json(body, rules=rules)
+    if mode == "BLOCK_ON_LEAK":
+        if any(kind in HIGH_RISK_KINDS for kind in counts):
+            return body, counts, "BLOCKED", True
+        outgoing, counts = tokenize_json(body, vault, rules=rules)  # low-risk identifiers (e-mail, phone) are still redacted on the way out
+        return outgoing, counts, "REDACTED" if counts else "ALLOWED", False
+    return body, counts, "AUDITED" if counts else "ALLOWED", False  # AUDIT_ONLY: look, record, change nothing
+
+
+class LatencyTracker:
+    """Rolling window of the time the gate itself adds to a request (screening + restoring), in milliseconds."""
+
+    def __init__(self, size: int = 2000) -> None:
+        self._values: deque[float] = deque(maxlen=size)
+        self._lock = threading.Lock()
+
+    def add(self, milliseconds: float) -> None:
+        with self._lock:
+            self._values.append(milliseconds)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            values = list(self._values)
+        return {"p50": percentile(values, 50), "p95": percentile(values, 95), "samples": len(values)}
+
+
 class ProxyApp:
     def __init__(self, config: ProxyConfig) -> None:
         if config.mode not in MODES:
@@ -118,6 +156,8 @@ class ProxyApp:
         self._mode = config.mode
         self._lock = threading.Lock()
         self.access_log: deque[str] = deque(maxlen=200)
+        self.latency = LatencyTracker()
+        self._audit_cache: tuple[int, dict] | None = None
         self.started = time.monotonic()
         for provider, url in config.upstreams.items():
             if provider not in DEFAULT_UPSTREAMS:
@@ -135,9 +175,20 @@ class ProxyApp:
         with self._lock:
             self._mode = mode
 
+    def _audit_totals(self, entries: int) -> dict:
+        with self._lock:
+            cached = self._audit_cache
+        if cached is not None and cached[0] == entries:
+            return cached[1]
+        totals = compliance_report.aggregate(self.ledger.rows())["totals"]
+        with self._lock:
+            self._audit_cache = (entries, totals)
+        return totals
+
     def stats(self) -> dict:
         summary = self.ledger.summary()
         actions = summary["by_action"]
+        audit = self._audit_totals(summary["entries"])
         return {
             "mode": self.mode,
             "requests": sum(n for provider, n in summary["by_provider"].items() if provider in DEFAULT_UPSTREAMS),
@@ -145,7 +196,13 @@ class ProxyApp:
             "blocked_requests": actions.get("BLOCKED", 0),
             "redacted_requests": actions.get("REDACTED", 0),
             "entities": summary["entities"],
-            "entities_total": sum(summary["entities"].values()),
+            "entities_total": sum(n for kind, n in summary["entities"].items() if kind != "IDPI"),
+            "mcp_calls": audit["mcp_calls"],
+            "mcp_blocked": audit["mcp_blocked"],
+            "idpi_detected": audit["idpi_detected"],
+            "idpi_blocked": audit["idpi_blocked"],
+            "latency_ms": self.latency.snapshot(),
+            "fail_closed": self.config.fail_closed,
             "uptime_s": round(time.monotonic() - self.started, 1),
         }
 
@@ -232,11 +289,25 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             elif path == "/api/stats":
                 self._reply(200, _json_bytes(app.stats()))
             elif path == "/api/policy":
-                self._reply(200, _json_bytes({"mode": app.mode, "modes": list(MODES), "upstream_hosts": sorted({urlsplit(u).hostname for u in config.upstreams.values()})}))
+                self._reply(200, _json_bytes({"mode": app.mode, "modes": list(MODES), "upstream_hosts": sorted({urlsplit(u).hostname for u in config.upstreams.values()}),
+                                              "fail_closed": config.fail_closed, "policy": config.policy.describe() if config.policy else None}))
             elif path == "/api/verify-chain":
                 result = app.ledger.verify_chain()
                 self._reply(200, _json_bytes({"status": result.status, "entries": result.entries, "head_hash": result.head_hash,
                                               "first_bad_seq": result.first_bad_seq, "reason": result.reason}))
+            elif path == "/api/export-report":
+                fmt = parse_qs(urlsplit(self.path).query).get("format", ["json"])[0]
+                if fmt not in ("html", "json"):
+                    self._error(400, "invalid_format", "format must be html or json")
+                    return
+                report = compliance_report.build_report(app.ledger, latency=app.latency.snapshot())
+                if fmt == "html":
+                    data, kind = compliance_report.render_html(report).encode("utf-8"), "text/html; charset=utf-8"
+                else:
+                    data, kind = compliance_report.render_json(report).encode("utf-8"), "application/json; charset=utf-8"
+                self._reply(200, data, kind, {"Content-Disposition": f'attachment; filename="veritas_gate_audit_report.{fmt}"'})
+            elif path == "/api/snippets":
+                self._reply(200, _json_bytes({"targets": snippets.render_all(host="127.0.0.1", port=self.server.server_address[1]), "labels": snippets.LABELS}))
             else:
                 self._error(404, "not_found", "unknown path")
 
@@ -257,7 +328,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 if isinstance(body, dict) and isinstance(body.get("text"), str):
                     vault = SessionVault(config.token_mode)
-                    sanitized, counts = tokenize_json(body["text"], vault)
+                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy)
                     app.ledger.append(session_id=vault.session_id, provider="sandbox", mode=app.mode, counts=counts, action="REDACTED" if counts else "ALLOWED")
                     self._reply(200, _json_bytes({"sanitized": sanitized, "restored": detokenize_json(sanitized, vault), "counts": counts,
                                                   "high_risk": any(k in HIGH_RISK_KINDS for k in counts)}))
@@ -267,29 +338,42 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 self._error(404, "not_found", "unknown path")
 
         # -- the proxy itself ----------------------------------------------------
+        def _log(self, vault: SessionVault, provider: str, mode: str, counts: dict[str, int], action: str) -> bool:
+            try:
+                app.ledger.append(session_id=vault.session_id, provider=provider, mode=mode, counts=counts, action=action)
+            except (sqlite3.Error, OSError, ValueError):
+                return False
+            return True
+
         def _proxy(self, provider: str, path: str) -> None:
             body = self._read_json()
             if body is None:
                 return
-            mode, vault = app.mode, SessionVault(config.token_mode)
-            if mode == "REDACT_FORWARD":
-                outgoing, counts = tokenize_json(body, vault)
-                action = "REDACTED" if counts else "ALLOWED"
-            else:  # AUDIT_ONLY / BLOCK_ON_LEAK: look first, change nothing unless a low-risk redaction is still due
-                outgoing, counts = body, scan_json(body)
-                action = "AUDITED" if counts else "ALLOWED"
-                if mode == "BLOCK_ON_LEAK" and any(kind in HIGH_RISK_KINDS for kind in counts):
-                    app.ledger.append(session_id=vault.session_id, provider=provider, mode=mode, counts=counts, action="BLOCKED")
-                    self._error(403, "veritas_gate_blocked", "a high-risk secret or identifier was found; nothing left this machine", {"entities": counts})
+            started = time.perf_counter()
+            rules = config.policy
+            mode = rules.mode_for(self.headers.get(AGENT_HEADER), app.mode) if rules else app.mode
+            vault = SessionVault(config.token_mode)
+            try:
+                outgoing, counts, action, blocked = screen_body(body, mode, vault, rules)
+            except (RecursionError, ValueError):
+                if config.fail_closed:
+                    self._error(503, "veritas_gate_unavailable", "screening failed; the request was not forwarded (fail_closed)")
                     return
-                if mode == "BLOCK_ON_LEAK":  # low-risk identifiers (e-mail, phone) are still redacted on the way out
-                    outgoing, counts = tokenize_json(body, vault)
-                    action = "REDACTED" if counts else "ALLOWED"
+                outgoing, counts, action, blocked = body, {}, "ALLOWED", False
+            inline_ms = (time.perf_counter() - started) * 1000
+            if blocked:
+                self._log(vault, provider, mode, counts, "BLOCKED")
+                app.latency.add(inline_ms)
+                self._error(403, "veritas_gate_blocked", "a high-risk secret or identifier was found; nothing left this machine", {"entities": counts})
+                return
             try:
                 host, port, ip, tls = resolve_upstream(config.upstreams[provider], config)
             except UpstreamRefused as exc:
-                app.ledger.append(session_id=vault.session_id, provider=provider, mode=mode, counts=counts, action="UPSTREAM_ERROR")
+                self._log(vault, provider, mode, counts, "UPSTREAM_ERROR")
                 self._error(502, "upstream_refused", str(exc))
+                return
+            if not self._log(vault, provider, mode, counts, action) and config.fail_closed:  # audit trail first: no row, no request
+                self._error(503, "veritas_gate_unavailable", "the audit ledger is unavailable; the request was not forwarded (fail_closed)")
                 return
             headers = {k: v for k, v in ((name, self.headers.get(name)) for name in FORWARD_HEADERS) if v}
             headers["Content-Type"] = "application/json"
@@ -300,38 +384,45 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 upstream = connection.getresponse()
             except (OSError, http.client.HTTPException):
                 connection.close()
-                app.ledger.append(session_id=vault.session_id, provider=provider, mode=mode, counts=counts, action="UPSTREAM_ERROR")
+                self._log(vault, provider, mode, counts, "UPSTREAM_ERROR")
                 self._error(502, "upstream_unreachable", "the upstream LLM API could not be reached")
                 return
-            app.ledger.append(session_id=vault.session_id, provider=provider, mode=mode, counts=counts, action=action)
             try:
                 content_type = upstream.getheader("Content-Type") or "application/octet-stream"
                 if content_type.startswith("text/event-stream"):
-                    self._stream(upstream, content_type, vault, len(vault) > 0)
+                    inline_ms += self._stream(upstream, content_type, vault, len(vault) > 0)
                 else:
                     raw = upstream.read(MAX_UPSTREAM_BODY)
                     if len(vault) > 0 and "json" in content_type:
+                        restore_started = time.perf_counter()
                         try:
                             raw = _json_bytes(detokenize_json(json.loads(raw.decode("utf-8")), vault))
                         except (UnicodeDecodeError, ValueError):
                             pass  # not JSON after all: forward the bytes untouched
+                        inline_ms += (time.perf_counter() - restore_started) * 1000
                     self._reply(upstream.status, raw, content_type)
             finally:
                 connection.close()
+                app.latency.add(inline_ms)
 
-        def _stream(self, upstream: http.client.HTTPResponse, content_type: str, vault: SessionVault, restore: bool) -> None:
+        def _stream(self, upstream: http.client.HTTPResponse, content_type: str, vault: SessionVault, restore: bool) -> float:
+            """Relay the SSE stream, restoring tokens live; returns the milliseconds the gate itself spent on it."""
             self.send_response(upstream.status)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
             detok = SSEDetokenizer(vault) if restore else None
+            spent = 0.0
             try:
                 while True:
                     chunk = upstream.read1(4096) if hasattr(upstream, "read1") else upstream.read(4096)
                     if not chunk:
                         break
-                    for piece in (detok.feed(chunk) if detok else [chunk]):
+                    tick = time.perf_counter()
+                    pieces = detok.feed(chunk) if detok else [chunk]
+                    spent += (time.perf_counter() - tick) * 1000
+                    for piece in pieces:
                         self.wfile.write(piece)
                         self.wfile.flush()
                 if detok:
@@ -339,7 +430,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                         self.wfile.write(piece)
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
-                return  # client went away; nothing more to restore
+                return spent  # client went away; nothing more to restore
+            return spent
 
     return Handler
 

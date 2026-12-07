@@ -10,10 +10,11 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
-HIGH_RISK_KINDS = frozenset({"APIKEY", "JWT", "PEM", "CARD", "IBAN", "TCKN"})
-ALL_KINDS = ("PEM", "JWT", "APIKEY", "IBAN", "CARD", "TCKN", "EMAIL", "PHONE")
-PRIORITY = {"PEM": 100, "JWT": 95, "APIKEY": 90, "IBAN": 85, "CARD": 80, "TCKN": 75, "EMAIL": 60, "PHONE": 50}
+HIGH_RISK_KINDS = frozenset({"APIKEY", "JWT", "PEM", "CARD", "IBAN", "TCKN", "CUSTOM"})
+ALL_KINDS = ("PEM", "JWT", "APIKEY", "IBAN", "CARD", "TCKN", "EMAIL", "PHONE", "CUSTOM")
+PRIORITY = {"PEM": 100, "JWT": 95, "APIKEY": 90, "IBAN": 85, "CARD": 80, "TCKN": 75, "CUSTOM": 70, "EMAIL": 60, "PHONE": 50}
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,10 @@ class Detection:
     start: int
     end: int
     value: str
+
+
+class PolicyLike(Protocol):
+    def find(self, text: str) -> list[Detection]: ...
 
 
 # ---------------------------------------------------------------- validators
@@ -125,7 +130,7 @@ def _card_ok(candidate: str) -> bool:
     return luhn_valid(re.sub(r"[ -]", "", candidate))
 
 
-def detect(text: str) -> list[Detection]:
+def detect(text: str, rules: PolicyLike | None = None) -> list[Detection]:
     """All accepted, non-overlapping detections in text order (higher priority wins an overlap)."""
     raw: list[Detection] = []
     for match in _RE_PEM.finditer(text):
@@ -142,6 +147,8 @@ def detect(text: str) -> list[Detection]:
     raw.extend(Detection("EMAIL", m.start(), m.end(), m.group(0)) for m in _RE_EMAIL.finditer(text))
     raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))
 
+    if rules is not None:
+        raw.extend(rules.find(text))
     raw.sort(key=lambda d: (-PRIORITY[d.kind], -(d.end - d.start), d.start))
     chosen: list[Detection] = []
     for item in raw:

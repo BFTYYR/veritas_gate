@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from veritas_gate.engine.detectors import HIGH_RISK_KINDS, Detection, detect
+from veritas_gate.engine.detectors import HIGH_RISK_KINDS, Detection, PolicyLike, detect
 
 TOKEN_MODES = ("token", "fpe")
 _DIGITS = "0123456789"
@@ -139,17 +140,34 @@ class TokenizeResult:
         return any(kind in HIGH_RISK_KINDS for kind in self.counts)
 
 
-def scan_text(text: str) -> TokenizeResult:
+def _json_container(text: str) -> dict | list | None:
+    """A string that itself holds a JSON object/array (OpenAI tool_calls[].function.arguments), else None."""
+    stripped = text.strip()
+    if len(stripped) < 2 or stripped[0] not in "[{" or stripped[-1] not in "]}":
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (dict, list)) else None
+
+
+def _merge(into: dict[str, int], more: dict[str, int]) -> None:
+    for kind, n in more.items():
+        into[kind] = into.get(kind, 0) + n
+
+
+def scan_text(text: str, rules: PolicyLike | None = None) -> TokenizeResult:
     """Detect only (AUDIT_ONLY): text unchanged, counts filled."""
-    found = detect(text)
+    found = detect(text, rules)
     counts: dict[str, int] = {}
     for item in found:
         counts[item.kind] = counts.get(item.kind, 0) + 1
     return TokenizeResult(text, counts, tuple(found))
 
 
-def tokenize_text(text: str, vault: SessionVault) -> TokenizeResult:
-    found = detect(text)
+def tokenize_text(text: str, vault: SessionVault, rules: PolicyLike | None = None) -> TokenizeResult:
+    found = detect(text, rules)
     out, cursor, counts = [], 0, {}
     for item in found:
         out.append(text[cursor:item.start])
@@ -160,32 +178,46 @@ def tokenize_text(text: str, vault: SessionVault) -> TokenizeResult:
     return TokenizeResult("".join(out), counts, tuple(found))
 
 
-def tokenize_json(value: Any, vault: SessionVault, counts: dict[str, int] | None = None) -> tuple[Any, dict[str, int]]:
-    """Tokenize every string leaf of a JSON document (dict keys are structure and stay untouched)."""
+def tokenize_json(value: Any, vault: SessionVault, counts: dict[str, int] | None = None, rules: PolicyLike | None = None) -> tuple[Any, dict[str, int]]:
+    """Tokenize every string leaf of a JSON document (dict keys are structure and stay untouched).
+
+    A string leaf that is itself a JSON document is parsed, tokenized structurally and re-serialised, so the
+    escaped `arguments` string of an OpenAI tool call stays valid JSON.
+    """
     counts = {} if counts is None else counts
     if isinstance(value, str):
-        result = tokenize_text(value, vault)
-        for kind, n in result.counts.items():
-            counts[kind] = counts.get(kind, 0) + n
+        inner = _json_container(value)
+        if inner is not None:
+            local: dict[str, int] = {}
+            clean, _ = tokenize_json(inner, vault, local, rules)
+            if local:
+                _merge(counts, local)
+                return json.dumps(clean, ensure_ascii=False, separators=(",", ":")), counts
+        result = tokenize_text(value, vault, rules)
+        _merge(counts, result.counts)
         return result.text, counts
     if isinstance(value, list):
-        return [tokenize_json(item, vault, counts)[0] for item in value], counts
+        return [tokenize_json(item, vault, counts, rules)[0] for item in value], counts
     if isinstance(value, dict):
-        return {key: tokenize_json(item, vault, counts)[0] for key, item in value.items()}, counts
+        return {key: tokenize_json(item, vault, counts, rules)[0] for key, item in value.items()}, counts
     return value, counts
 
 
-def scan_json(value: Any, counts: dict[str, int] | None = None) -> dict[str, int]:
+def scan_json(value: Any, counts: dict[str, int] | None = None, rules: PolicyLike | None = None) -> dict[str, int]:
     counts = {} if counts is None else counts
     if isinstance(value, str):
-        for kind, n in scan_text(value).counts.items():
-            counts[kind] = counts.get(kind, 0) + n
+        found = scan_text(value, rules).counts
+        if not found:
+            inner = _json_container(value)
+            if inner is not None:
+                scan_json(inner, counts, rules)
+        _merge(counts, found)
     elif isinstance(value, list):
         for item in value:
-            scan_json(item, counts)
+            scan_json(item, counts, rules)
     elif isinstance(value, dict):
         for item in value.values():
-            scan_json(item, counts)
+            scan_json(item, counts, rules)
     return counts
 
 
@@ -238,6 +270,10 @@ class StreamDetokenizer:
 
 def detokenize_json(value: Any, vault: SessionVault) -> Any:
     if isinstance(value, str):
+        if any(token in value for token in vault.tokens):
+            inner = _json_container(value)
+            if inner is not None:  # restore structurally so a value holding quotes or newlines cannot break the embedded JSON
+                return json.dumps(detokenize_json(inner, vault), ensure_ascii=False, separators=(",", ":"))
         return detokenize_text(value, vault)
     if isinstance(value, list):
         return [detokenize_json(item, vault) for item in value]

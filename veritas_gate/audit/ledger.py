@@ -20,6 +20,7 @@ GENESIS = "0" * 64
 ACTIONS = ("ALLOWED", "AUDITED", "REDACTED", "BLOCKED", "CLIPBOARD_MASKED", "CLIPBOARD_UNMASKED", "UPSTREAM_ERROR")
 MODES = ("AUDIT_ONLY", "REDACT_FORWARD", "BLOCK_ON_LEAK")
 OK, TAMPER = "OK", "TAMPER_DETECTED"
+COUNT_KINDS = (*ALL_KINDS, "IDPI")  # IDPI: indirect prompt-injection patterns found in MCP tool output
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (
@@ -79,7 +80,7 @@ class Ledger:
         """Add one entry and return its sequence number. Only known kinds/modes/actions with integer counts are accepted."""
         if mode not in MODES or action not in ACTIONS:
             raise ValueError("unknown policy mode or action")
-        if any(kind not in ALL_KINDS or not isinstance(n, int) or isinstance(n, bool) or n < 0 for kind, n in counts.items()):
+        if any(kind not in COUNT_KINDS or not isinstance(n, int) or isinstance(n, bool) or n < 0 for kind, n in counts.items()):
             raise ValueError("entity counts must map known kinds to non-negative integers")
         if not provider.replace("-", "").replace("_", "").isalnum() or not session_id.isalnum():
             raise ValueError("provider/session_id must be plain identifiers")

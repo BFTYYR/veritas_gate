@@ -1,4 +1,4 @@
-"""VERITAS-GATE command line: serve | sanitize | clipboard | verify-chain | doctor | export-report."""
+"""VERITAS-GATE command line: serve | sanitize | clipboard | verify-chain | doctor | export-report | config-snippets | mcp-wrap."""
 from __future__ import annotations
 
 import argparse
@@ -8,13 +8,15 @@ import socket
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 
-from veritas_gate import __version__
+from veritas_gate import __version__, snippets
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
+from veritas_gate.audit import compliance_report
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
+from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
+from veritas_gate.policy.rules import PolicyError, PolicyRules
 from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
 
 EXIT_OK, EXIT_ERROR, EXIT_TAMPER = 0, 1, 2
@@ -33,9 +35,15 @@ def _read_input(args: argparse.Namespace) -> str:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    token = args.token or os.environ.get("VERITAS_GATE_TOKEN") or None
-    config = ProxyConfig(host=args.host, port=args.port, mode=args.mode, token=token, token_mode=args.token_mode,
-                         ledger_path=Path(args.ledger) if args.ledger else None)
+    credential = args.token or os.environ.get("VERITAS_GATE_TOKEN") or None
+    policy_path = Path(args.policy) if args.policy else (Path("veritas_policy.json") if Path("veritas_policy.json").is_file() else None)
+    try:
+        rules = PolicyRules.load(policy_path) if policy_path else None
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    config = ProxyConfig(host=args.host, port=args.port, mode=args.mode, token=credential, token_mode=args.token_mode,
+                         ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules)
     serve(config)
     return EXIT_OK
 
@@ -110,24 +118,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return EXIT_OK if all(ok for _, ok, _ in checks) else EXIT_ERROR
 
 
-def build_report(ledger: Ledger) -> dict:
-    chain = ledger.verify_chain()
-    return {
-        "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "tool": f"veritas-gate {__version__}",
-        "chain": {"status": chain.status, "entries": chain.entries, "head_hash": chain.head_hash, "reason": chain.reason},
-        "summary": ledger.summary(),
-        "data_protection_note": (
-            "The ledger stores only timestamps, session identifiers, provider names, policy modes, per-kind entity counts and "
-            "SHA-256 chain hashes. It contains no personal data and no secrets (KVKK / GDPR data minimisation). Keep head_hash "
-            "outside this machine to detect removal of the newest entries."
-        ),
-    }
-
-
 def cmd_export_report(args: argparse.Namespace) -> int:
-    report = build_report(_ledger(args))
-    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    report = compliance_report.build_report(_ledger(args))
+    text = compliance_report.render_html(report) if args.format == "html" else compliance_report.render_json(report)
     if args.out:
         target = Path(args.out)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -138,6 +131,27 @@ def cmd_export_report(args: argparse.Namespace) -> int:
     else:
         sys.stdout.write(text)
     return EXIT_OK
+
+
+def cmd_config_snippets(args: argparse.Namespace) -> int:
+    targets = snippets.TARGETS if args.target == "all" else (args.target,)
+    for name in targets:
+        print(f"### {snippets.LABELS[name]}\n{snippets.render(name, port=args.port)}")
+    return EXIT_OK
+
+
+def cmd_mcp_wrap(args: argparse.Namespace) -> int:
+    command = [part for index, part in enumerate(args.command) if not (index == 0 and part == "--")]
+    if not command:
+        print("usage: veritas_gate mcp-wrap [options] -- <mcp server command>", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        rules = PolicyRules.load(args.policy) if args.policy else None
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    guard = McpGuard(_ledger(args), mode=args.mode, server_name=args.server_name, rules=rules, fail_closed=not args.fail_open)
+    return run_wrap(command, guard)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -152,6 +166,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--mode", default="REDACT_FORWARD", choices=MODES)
     serve_p.add_argument("--token", default=None, help="optional local bearer token (or env VERITAS_GATE_TOKEN)")
     serve_p.add_argument("--token-mode", default="token", choices=["token", "fpe"])
+    serve_p.add_argument("--policy", default=None, help="veritas_policy.json (default: ./veritas_policy.json if present)")
+    serve_p.add_argument("--fail-open", action="store_true", help="forward even when screening or the ledger fails (default: fail closed, HTTP 503)")
     serve_p.set_defaults(run=cmd_serve)
 
     san = sub.add_parser("sanitize", help="tokenize text from --text, --file or stdin")
@@ -178,7 +194,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     exp = sub.add_parser("export-report", help="KVKK/GDPR summary report (counts only, no secrets)")
     exp.add_argument("--out", default=None)
+    exp.add_argument("--format", default="json", choices=["json", "html"])
     exp.set_defaults(run=cmd_export_report)
+
+    snip = sub.add_parser("config-snippets", help="copy-paste settings that point a client at the gate")
+    snip.add_argument("--target", default="all", choices=[*snippets.TARGETS, "all"])
+    snip.add_argument("--port", type=int, default=8787)
+    snip.set_defaults(run=cmd_config_snippets)
+
+    wrap = sub.add_parser("mcp-wrap", help="firewall for a stdio MCP server: mcp-wrap [options] -- <command ...>")
+    wrap.add_argument("--server-name", default="mcp")
+    wrap.add_argument("--mode", default="REDACT_FORWARD", choices=MODES)
+    wrap.add_argument("--policy", default=None)
+    wrap.add_argument("--fail-open", action="store_true")
+    wrap.add_argument("command", nargs=argparse.REMAINDER)
+    wrap.set_defaults(run=cmd_mcp_wrap)
     return parser
 
 
