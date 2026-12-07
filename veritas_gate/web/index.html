@@ -14,7 +14,10 @@
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
       <h1>VERITAS-GATE</h1>
     </div>
-    <p id="health" class="badge" data-state="unknown" role="status"><span class="dot"></span><span id="health-text">Bağlanıyor…</span></p>
+    <div class="badges">
+      <p id="health" class="badge" data-state="unknown" role="status"><span class="dot"></span><span id="health-text">Bağlanıyor…</span></p>
+      <p id="latency" class="badge" title="Geçidin isteğe kattığı süre"><span>p50</span> <b id="lat-p50">–</b> <span>p95</span> <b id="lat-p95">–</b> <span>ms</span></p>
+    </div>
   </header>
 
   <main class="wrap">
@@ -25,6 +28,8 @@
         <div class="stat"><dt>Etkisizleştirilen veri</dt><dd id="stat-entities">0</dd></div>
         <div class="stat"><dt>İşlenen istek</dt><dd id="stat-requests">0</dd></div>
         <div class="stat"><dt>Defter kaydı</dt><dd id="stat-ledger">0</dd></div>
+        <div class="stat"><dt>MCP çağrısı</dt><dd id="stat-mcp">0</dd></div>
+        <div class="stat"><dt>Enjeksiyon engeli</dt><dd id="stat-idpi">0</dd></div>
       </dl>
       <p class="facts">8/8 dedektör etkin (IBAN, TCKN, kart, telefon, e-posta, anahtar, JWT, PEM) · 3 koruma modu · SHA-256 zincirli defter · 0 dış istek, 0 telemetri</p>
     </section>
@@ -59,6 +64,36 @@
       <p class="note">Her kayıt öncekinin SHA-256 özetine bağlıdır. Tek satır değişirse zincir bozulur.</p>
       <div class="actions"><button type="button" id="chain-verify" class="btn primary">Zincir bütünlüğünü doğrula</button></div>
       <p id="chain-result" class="verdict" data-state="idle" role="status">Henüz doğrulanmadı.</p>
+    </section>
+
+    <section aria-labelledby="h-report">
+      <h2 id="h-report">Denetim kanıtı raporu</h2>
+      <p class="note">KVKK / GDPR / ISO-42001 eşleme tablosu, zincir sonucu ve gecikme ölçümü. Ham veri içermez.</p>
+      <div class="actions">
+        <button type="button" id="report-html" class="btn primary">Denetim Raporu İndir (HTML)</button>
+        <button type="button" id="report-json" class="btn">JSON olarak indir</button>
+      </div>
+      <p id="report-status" class="note" role="status"></p>
+    </section>
+
+    <section aria-labelledby="h-connect">
+      <h2 id="h-connect">30 saniyede bağla</h2>
+      <button type="button" id="connect-toggle" class="btn" aria-expanded="false" aria-controls="connect-panel">Bağlantı ayarlarını göster</button>
+      <div id="connect-panel" class="reveal" data-open="false" inert>
+        <div class="reveal-inner">
+          <div class="tabs" role="group" aria-label="İstemci seçimi">
+            <button type="button" class="btn tab" data-target="claude-code" aria-pressed="true">Claude Code</button>
+            <button type="button" class="btn tab" data-target="cursor" aria-pressed="false">Cursor</button>
+            <button type="button" class="btn tab" data-target="python" aria-pressed="false">Python</button>
+            <button type="button" class="btn tab" data-target="mcp" aria-pressed="false">MCP</button>
+          </div>
+          <pre id="snippet-body" class="out" tabindex="0"></pre>
+          <div class="actions">
+            <button type="button" id="snippet-copy" class="btn primary">Kopyala</button>
+            <span id="copy-status" class="note" role="status"></span>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
   <script src="/cockpit.js"></script>

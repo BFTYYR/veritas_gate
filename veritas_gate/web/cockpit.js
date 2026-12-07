@@ -39,6 +39,11 @@
       $("stat-entities").textContent = String(stats.entities_total);
       $("stat-requests").textContent = String(stats.requests);
       $("stat-ledger").textContent = String(stats.ledger_entries);
+      $("stat-mcp").textContent = String(stats.mcp_calls);
+      $("stat-idpi").textContent = String(stats.idpi_blocked);
+      const lat = stats.latency_ms || {};
+      $("lat-p50").textContent = lat.p50 == null ? "–" : lat.p50.toFixed(1);
+      $("lat-p95").textContent = lat.p95 == null ? "–" : lat.p95.toFixed(1);
       showMode(stats.mode);
     } catch (error) {
       setHealth("down", "Bağlantı yok");
@@ -82,6 +87,66 @@
     out.textContent = ok
       ? "ZİNCİR SAĞLAM · " + result.body.entries + " kayıt · uç özet " + result.body.head_hash.slice(0, 16) + "…"
       : "MÜDAHALE TESPİT EDİLDİ · kayıt " + result.body.first_bad_seq + " · " + result.body.reason;
+  });
+
+  async function download(format) {
+    const status = $("report-status");
+    status.textContent = "Rapor hazırlanıyor…";
+    try {
+      const response = await fetch("/api/export-report?format=" + format, { headers: token ? { "X-VeritasGate-Token": token } : {}, cache: "no-store" });
+      if (response.status !== 200) { status.textContent = "Rapor alınamadı (" + response.status + ")"; return; }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = "veritas_gate_denetim_raporu." + format;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+      status.textContent = "İndirildi: " + link.download;
+    } catch (error) {
+      status.textContent = "Rapor alınamadı: sunucuya ulaşılamıyor";
+    }
+  }
+  $("report-html").addEventListener("click", () => download("html"));
+  $("report-json").addEventListener("click", () => download("json"));
+
+  let snippets = null;
+  let current = "claude-code";
+  function showSnippet(target) {
+    current = target;
+    for (const tab of document.querySelectorAll(".tab")) tab.setAttribute("aria-pressed", String(tab.dataset.target === target));
+    $("snippet-body").textContent = snippets ? snippets.targets[target] : "";
+    $("copy-status").textContent = "";
+  }
+  async function toggleConnect() {
+    const panel = $("connect-panel");
+    const open = panel.dataset.open !== "true";
+    if (open && snippets === null) {
+      const result = await api("/api/snippets");
+      if (result.status !== 200) { $("copy-status").textContent = "Ayarlar alınamadı (" + result.status + ")"; return; }
+      snippets = result.body;
+    }
+    panel.dataset.open = String(open);
+    if (open) panel.removeAttribute("inert"); else panel.setAttribute("inert", "");
+    $("connect-toggle").setAttribute("aria-expanded", String(open));
+    $("connect-toggle").textContent = open ? "Bağlantı ayarlarını gizle" : "Bağlantı ayarlarını göster";
+    if (open) showSnippet(current);
+  }
+  $("connect-toggle").addEventListener("click", toggleConnect);
+  for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => showSnippet(tab.dataset.target));
+  $("snippet-copy").addEventListener("click", async () => {
+    const text = $("snippet-body").textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      $("copy-status").textContent = "Kopyalandı";
+    } catch (error) {
+      const range = document.createRange();
+      range.selectNodeContents($("snippet-body"));
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      $("copy-status").textContent = "Metin seçildi: Ctrl+C ile kopyalayın";
+    }
   });
 
   refresh();
