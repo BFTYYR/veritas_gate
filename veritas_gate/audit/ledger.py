@@ -17,10 +17,11 @@ from pathlib import Path
 from veritas_gate.engine.detectors import ALL_KINDS
 
 GENESIS = "0" * 64
-ACTIONS = ("ALLOWED", "AUDITED", "REDACTED", "BLOCKED", "CLIPBOARD_MASKED", "CLIPBOARD_UNMASKED", "UPSTREAM_ERROR")
+ACTIONS = ("ALLOWED", "AUDITED", "REDACTED", "BLOCKED", "CLIPBOARD_MASKED", "CLIPBOARD_UNMASKED", "UPSTREAM_ERROR",
+           "TOOL_POISONING", "MCP_RUG_PULL_DETECTED", "EXFIL_BEACON")
 MODES = ("AUDIT_ONLY", "REDACT_FORWARD", "BLOCK_ON_LEAK")
 OK, TAMPER = "OK", "TAMPER_DETECTED"
-COUNT_KINDS = (*ALL_KINDS, "IDPI")  # IDPI: indirect prompt-injection patterns found in MCP tool output
+COUNT_KINDS = (*ALL_KINDS, "IDPI", "EXFIL")  # IDPI: indirect prompt-injection patterns found in MCP tool output
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (

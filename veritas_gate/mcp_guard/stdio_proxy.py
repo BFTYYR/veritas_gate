@@ -26,6 +26,8 @@ from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS, PolicyLike, detect
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, scan_text, tokenize_json
 from veritas_gate.mcp_guard.idpi import ENVELOPE, count_idpi, neutralise_text
+from veritas_gate.mcp_guard.launcher_guard import check_launcher
+from veritas_gate.mcp_guard.toolguard import ToolRegistry
 
 BLOCKED_CODE, AUDIT_CODE = -32001, -32002  # veri-kaynagi: JSON-RPC 2.0 sunucu hata araligi (-32000..-32099), VERITAS_POLICY_BLOCKED / VERITAS_AUDIT_UNAVAILABLE
 MAX_FRAME = 16 * 1024 * 1024
@@ -66,6 +68,7 @@ class McpGuard:
         self.ledger, self.mode, self.server_name, self.rules, self.fail_closed = ledger, mode, server_name, rules, fail_closed
         self.vault = SessionVault(token_mode)
         self._pending: dict[str, tuple[str, str]] = {}
+        self.tools = ToolRegistry()
         self._lock = threading.Lock()
 
     # -- helpers -------------------------------------------------------------------
@@ -93,6 +96,9 @@ class McpGuard:
                 self._pending[self._key(request_id)] = (method, tool)
         if method != "tools/call" or not isinstance(params, dict):
             return msg, None
+        if tool in self.tools.blocked and self.mode != "AUDIT_ONLY":
+            recorded = self._record(tool, "c2s", {}, "BLOCKED")
+            return None, _error(request_id, BLOCKED_CODE, "VERITAS_TOOL_BLOCKED", {"tool": tool, "audited": recorded})
         arguments = params.get("arguments", {})
         try:
             counts = scan_json(arguments, rules=self.rules)
@@ -130,6 +136,13 @@ class McpGuard:
             method, tool = self._pending.pop(self._key(msg.get("id")), ("", ""))
         if method not in SCREENED_RESPONSES:
             return msg if len(self.vault) == 0 else {**msg, "result": detokenize_json(msg["result"], self.vault)}
+        if method == "tools/list" and isinstance(msg["result"], dict) and isinstance(msg["result"].get("tools"), list):
+            kept, poisoned, rug_pulled = self.tools.screen(msg["result"]["tools"], self.mode)
+            recorded = all([self._record(n, "s2c", {"IDPI": hits}, "TOOL_POISONING") for n, hits in poisoned.items()]
+                           + [self._record(n, "s2c", {}, "MCP_RUG_PULL_DETECTED") for n in rug_pulled])
+            if not recorded and self.fail_closed:
+                return _error(msg.get("id"), AUDIT_CODE, "VERITAS_AUDIT_UNAVAILABLE")
+            msg = {**msg, "result": {**msg["result"], "tools": kept}}
         result = msg["result"]
         name = tool or method
         counts = scan_json(result, rules=self.rules)
@@ -212,8 +225,10 @@ def _dump(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def run_wrap(command: list[str], guard: McpGuard, *, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None, stop_timeout: float = 10.0) -> int:
+def run_wrap(command: list[str], guard: McpGuard, *, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None, stop_timeout: float = 10.0,
+             allowed_binaries: tuple[str, ...] = ()) -> int:
     """Run `command` (shell=False) behind the guard until the client closes its input; returns the server's exit code."""
+    check_launcher(command, allowed_binaries)  # CVE-2026-30623: refuse shells and unknown launchers before anything is executed
     client_in, client_out = stdin or sys.stdin.buffer, stdout or sys.stdout.buffer
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, shell=False, env=env)  # argv list, never a shell

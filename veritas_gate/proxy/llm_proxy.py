@@ -24,6 +24,7 @@ from veritas_gate import __version__, snippets
 from veritas_gate.audit import compliance_report
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
+from veritas_gate.engine import exfil_guard
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, tokenize_json
 from veritas_gate.policy.rules import PolicyRules
@@ -201,6 +202,9 @@ class ProxyApp:
             "mcp_blocked": audit["mcp_blocked"],
             "idpi_detected": audit["idpi_detected"],
             "idpi_blocked": audit["idpi_blocked"],
+            "tool_poisoning": audit["tool_poisoning"],
+            "rug_pulls": audit["rug_pulls"],
+            "exfil_beacons": audit["exfil_beacons"],
             "latency_ms": self.latency.snapshot(),
             "fail_closed": self.config.fail_closed,
             "uptime_s": round(time.monotonic() - self.started, 1),
@@ -405,32 +409,46 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 self._log(vault, provider, mode, counts, "UPSTREAM_ERROR")
                 self._error(502, "upstream_unreachable", "the upstream LLM API could not be reached")
                 return
+            exfil_mode = {"AUDIT_ONLY": "audit", "REDACT_FORWARD": "redact", "BLOCK_ON_LEAK": "block"}[mode]
             try:
                 content_type = upstream.getheader("Content-Type") or "application/octet-stream"
                 if content_type.startswith("text/event-stream"):
-                    inline_ms += self._stream(upstream, content_type, vault, len(vault) > 0)
+                    streamed_ms, beacons, cut = self._stream(upstream, content_type, vault, exfil_mode)
+                    inline_ms += streamed_ms
+                    if beacons:
+                        self._log(vault, provider, mode, {"EXFIL": beacons}, "BLOCKED" if cut else "AUDITED" if mode == "AUDIT_ONLY" else "EXFIL_BEACON")
                 else:
                     raw = upstream.read(MAX_UPSTREAM_BODY)
-                    if len(vault) > 0 and "json" in content_type:
+                    if "json" in content_type:
                         restore_started = time.perf_counter()
                         try:
-                            raw = _json_bytes(detokenize_json(json.loads(raw.decode("utf-8")), vault))
+                            document = json.loads(raw.decode("utf-8"))
                         except (UnicodeDecodeError, ValueError):
-                            pass  # not JSON after all: forward the bytes untouched
+                            document = None  # not JSON after all: forward the bytes untouched
+                        if document is not None:
+                            if len(vault) > 0:
+                                document = detokenize_json(document, vault)
+                            document, beacons = exfil_guard.sanitize_json(document, neutralise=mode != "AUDIT_ONLY")
+                            if beacons:
+                                self._log(vault, provider, mode, {"EXFIL": beacons}, "BLOCKED" if mode == "BLOCK_ON_LEAK" else "AUDITED" if mode == "AUDIT_ONLY" else "EXFIL_BEACON")
+                                if mode == "BLOCK_ON_LEAK":
+                                    self._error(403, "veritas_gate_blocked", "the model output contained a data-exfiltration beacon; nothing was delivered", {"entities": {"EXFIL": beacons}})
+                                    return
+                            raw = _json_bytes(document)
                         inline_ms += (time.perf_counter() - restore_started) * 1000
                     self._reply(upstream.status, raw, content_type)
             finally:
                 connection.close()
                 app.latency.add(inline_ms)
 
-        def _stream(self, upstream: http.client.HTTPResponse, content_type: str, vault: SessionVault, restore: bool) -> float:
-            """Relay the SSE stream, restoring tokens live; returns the milliseconds the gate itself spent on it."""
+        def _stream(self, upstream: http.client.HTTPResponse, content_type: str, vault: SessionVault, exfil_mode: str) -> tuple[float, int, bool]:
+            """Relay the SSE stream, restoring tokens live and neutralising beacons; returns (gate milliseconds, beacons, cut short?)."""
             self.send_response(upstream.status)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
-            detok = SSEDetokenizer(vault) if restore else None
+            detok = SSEDetokenizer(vault, exfil=exfil_mode)
             spent = 0.0
             try:
                 while True:
@@ -438,18 +456,19 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     if not chunk:
                         break
                     tick = time.perf_counter()
-                    pieces = detok.feed(chunk) if detok else [chunk]
+                    pieces = detok.feed(chunk)
                     spent += (time.perf_counter() - tick) * 1000
                     for piece in pieces:
                         self.wfile.write(piece)
                         self.wfile.flush()
-                if detok:
-                    for piece in detok.finish():
-                        self.wfile.write(piece)
+                    if detok.blocked:  # BLOCK_ON_LEAK: the marker was delivered, nothing after it is
+                        return spent, detok.exfil_count, True
+                for piece in detok.finish():
+                    self.wfile.write(piece)
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
-                return spent  # client went away; nothing more to restore
-            return spent
+                return spent, detok.exfil_count, False  # client went away; nothing more to restore
+            return spent, detok.exfil_count, False
 
     return Handler
 

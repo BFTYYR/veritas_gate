@@ -21,6 +21,7 @@ from veritas_gate.engine.detectors import Detection
 MAX_POLICY_BYTES = 256 * 1024
 MAX_TERMS, MAX_PATTERNS, MAX_AGENTS = 500, 50, 100
 MAX_PATTERN_LEN, MAX_QUANTIFIERS, MAX_REPEAT = 200, 12, 200  # veri-kaynagi: ReDoS savunma tavanlari, kurumsal politika dosyasi icin
+BINARY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$")
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _QUANTIFIED_GROUP = re.compile(r"\(((?:[^()\\]|\\.)*)\)\s*(?:[+*]|\{)")
 _REPEAT = re.compile(r"\{(\d*)(?:,(\d*))?\}")
@@ -62,6 +63,7 @@ class PolicyRules:
     patterns: tuple[re.Pattern, ...] = ()
     agents: dict[str, str] = field(default_factory=dict)
     _terms_re: re.Pattern | None = None
+    allowed_binaries: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: object) -> PolicyRules:
@@ -84,12 +86,15 @@ class PolicyRules:
         for name, mode in agents.items():
             if not AGENT_RE.match(name) or mode not in MODES:
                 raise PolicyError(f"agent {name!r}: name must be a plain identifier and mode one of {MODES}")
+        binaries = data.get("allowed_binaries", [])
+        if not isinstance(binaries, list) or len(binaries) > 20 or any(not isinstance(b, str) or not BINARY_RE.match(b) for b in binaries):
+            raise PolicyError("allowed_binaries: up to 20 plain executable names")
         unique = tuple(dict.fromkeys(t.strip() for t in terms))
         terms_re = None
         if unique:
             alternatives = "|".join(re.escape(t) for t in sorted(unique, key=len, reverse=True))
             terms_re = re.compile(r"(?<!\w)(?:" + alternatives + r")(?!\w)", re.IGNORECASE)
-        return cls(unique, tuple(compiled), {k.lower(): v for k, v in agents.items()}, terms_re)
+        return cls(unique, tuple(compiled), {k.lower(): v for k, v in agents.items()}, terms_re, tuple(dict.fromkeys(b.lower() for b in binaries)))
 
     @classmethod
     def load(cls, path: str | Path) -> PolicyRules:
@@ -117,4 +122,4 @@ class PolicyRules:
 
     def describe(self) -> dict:
         """Counts only: the terms themselves are as sensitive as what they protect."""
-        return {"exact_terms": len(self.exact_terms), "custom_patterns": len(self.patterns), "agents": dict(sorted(self.agents.items()))}
+        return {"exact_terms": len(self.exact_terms), "custom_patterns": len(self.patterns), "agents": dict(sorted(self.agents.items())), "allowed_binaries": list(self.allowed_binaries)}

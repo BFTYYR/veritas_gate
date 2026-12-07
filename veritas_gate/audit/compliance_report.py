@@ -44,7 +44,8 @@ def percentile(values: list[float], p: float) -> float | None:
 
 def aggregate(rows: list[dict]) -> dict[str, Any]:
     categories: dict[str, dict[str, int]] = {}
-    totals = {"llm_requests": 0, "mcp_calls": 0, "mcp_blocked": 0, "idpi_detected": 0, "idpi_blocked": 0, "blocked": 0}
+    totals = {"llm_requests": 0, "mcp_calls": 0, "mcp_blocked": 0, "idpi_detected": 0, "idpi_blocked": 0, "blocked": 0,
+              "tool_poisoning": 0, "rug_pulls": 0, "exfil_beacons": 0}
     servers: dict[str, int] = {}
     for row in rows:
         counts = json.loads(row["entity_counts_json"])
@@ -58,6 +59,9 @@ def aggregate(rows: list[dict]) -> dict[str, Any]:
                 servers[mcp[0]] = servers.get(mcp[0], 0) + 1
             totals["mcp_blocked"] += action == "BLOCKED"
         totals["blocked"] += action == "BLOCKED"
+        totals["tool_poisoning"] += action == "TOOL_POISONING"
+        totals["rug_pulls"] += action == "MCP_RUG_PULL_DETECTED"
+        totals["exfil_beacons"] += counts.pop("EXFIL", 0)
         idpi = counts.pop("IDPI", 0)
         totals["idpi_detected"] += idpi
         totals["idpi_blocked"] += idpi if action == "BLOCKED" else 0

@@ -151,7 +151,8 @@ def cmd_mcp_wrap(args: argparse.Namespace) -> int:
         print(f"policy error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     guard = McpGuard(_ledger(args), mode=args.mode, server_name=args.server_name, rules=rules, fail_closed=not args.fail_open)
-    return run_wrap(command, guard)
+    extra = (*args.allow_binary, *(rules.allowed_binaries if rules else ()))
+    return run_wrap(command, guard, allowed_binaries=tuple(extra))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -207,6 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     wrap.add_argument("--mode", default="REDACT_FORWARD", choices=MODES)
     wrap.add_argument("--policy", default=None)
     wrap.add_argument("--fail-open", action="store_true")
+    wrap.add_argument("--allow-binary", action="append", default=[], help="allow one more launcher name (default: npx uvx python python3 node docker deno)")
     wrap.add_argument("command", nargs=argparse.REMAINDER)
     wrap.set_defaults(run=cmd_mcp_wrap)
     return parser

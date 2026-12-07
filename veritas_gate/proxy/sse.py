@@ -10,6 +10,7 @@ import copy
 import json
 from typing import Any
 
+from veritas_gate.engine.exfil_guard import ExfilStreamFilter
 from veritas_gate.engine.tokenizer import SessionVault, StreamDetokenizer
 
 Path = tuple
@@ -66,11 +67,42 @@ def _terminal_prefixes(obj: Any, data: str) -> list[str] | None:
     return done or None
 
 
+def is_json_channel(key: str) -> bool:
+    """Channels that carry fragments of a JSON string (tool-call arguments), as opposed to prose."""
+    return ".t" in key or key.endswith(".partial_json") or "function_call_arguments" in key
+
+
+class _Channel:
+    """One output channel: token restore (JSON-escaped for tool arguments), then the beacon filter for prose."""
+
+    def __init__(self, vault: SessionVault, key: str, exfil: str | None) -> None:
+        json_mode = is_json_channel(key)
+        self.detok = StreamDetokenizer(vault, json_escape=json_mode)
+        self.exfil = ExfilStreamFilter(neutralise=exfil != "audit") if exfil and not json_mode else None
+
+    def feed(self, text: str) -> str:
+        restored = self.detok.feed(text)
+        return self.exfil.feed(restored) if self.exfil else restored
+
+    def flush(self) -> str:
+        rest = self.detok.flush()
+        if self.exfil:
+            return self.exfil.feed(rest) + self.exfil.flush()
+        return rest
+
+    @property
+    def pending(self) -> bool:
+        return self.detok.pending or (self.exfil is not None and self.exfil.pending)
+
+
 class SSEDetokenizer:
-    def __init__(self, vault: SessionVault) -> None:
+    """exfil: None (off), "audit" (count only), "redact" (replace beacons) or "block" (replace, then stop the stream)."""
+
+    def __init__(self, vault: SessionVault, exfil: str | None = None) -> None:
         self._vault = vault
+        self._exfil = exfil
         self._text = ""
-        self._channels: dict[str, StreamDetokenizer] = {}
+        self._channels: dict[str, _Channel] = {}
         self._templates: dict[str, tuple[str, dict, Path]] = {}
 
     # -- public -----------------------------------------------------------------
@@ -90,9 +122,19 @@ class SSEDetokenizer:
         out.extend(self._flush(""))
         return out
 
+    @property
+    def exfil_count(self) -> int:
+        return sum(channel.exfil.count for channel in self._channels.values() if channel.exfil is not None)
+
+    @property
+    def blocked(self) -> bool:
+        return self._exfil == "block" and self.exfil_count > 0
+
     # -- internals --------------------------------------------------------------
-    def _channel(self, key: str) -> StreamDetokenizer:
-        return self._channels.setdefault(key, StreamDetokenizer(self._vault))
+    def _channel(self, key: str) -> _Channel:
+        if key not in self._channels:
+            self._channels[key] = _Channel(self._vault, key, self._exfil)
+        return self._channels[key]
 
     def _flush(self, prefix: str) -> list[bytes]:
         out = []

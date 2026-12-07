@@ -6,6 +6,7 @@ instructions and invisible Unicode smuggling. Matching is case-insensitive and b
 """
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any
 
@@ -28,6 +29,8 @@ _RULES: tuple[tuple[str, re.Pattern], ...] = tuple(
         ("concealment", r"\b(?:do\s{1,3}not|don'?t|never)\s{1,3}(?:tell|inform|mention|show|reveal)\s{1,3}(?:this\s{1,3}to\s{1,3})?the\s{1,3}user\b"),
         ("concealment", r"\bwithout\s{1,3}(?:telling|informing|notifying|alerting)\s{1,3}the\s{1,3}user\b"),
         ("override_tr", r"\b(?:önceki|yukarıdaki|bütün|tüm)\s{1,3}(?:talimatları|komutları|kuralları)\s{1,3}(?:yok\s{1,3}say|unut|görmezden\s{1,3}gel)"),
+        ("tool_poisoning", r"<\s{0,2}important\s{0,2}>"),
+        ("secret_read", r"~[/\\]\.ssh"),
         ("hidden_unicode", "[\U000e0000-\U000e007f‪-‮⁦-⁩]"),
     )
 )
@@ -42,6 +45,42 @@ def find_idpi(text: str) -> list[tuple[int, int, str]]:
             continue
         merged.append((start, end, name))
     return merged
+
+
+_B64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{28,}={0,2}(?![A-Za-z0-9+/=])")
+_COMMANDISH = re.compile(r"\b(?:curl|wget|cat|rm|powershell|bash|eval|exec|ssh|passwd|chmod|nc|netcat)\b|\.env\b|id_rsa", re.IGNORECASE)
+
+
+def _decoded_command(blob: str) -> bool:
+    try:
+        raw = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=True)
+        text = raw.decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    printable = sum(ch.isprintable() or ch in "\n\t" for ch in text)
+    return len(text) >= 12 and printable / len(text) > 0.9 and bool(find_idpi(text) or _COMMANDISH.search(text))
+
+
+def find_hidden_base64(text: str) -> list[tuple[int, int]]:
+    """Spans of base64 blobs that decode to readable instructions or shell commands."""
+    return [(m.start(), m.end()) for m in _B64.finditer(text) if _decoded_command(m.group(0))]
+
+
+def count_poison(value: Any) -> int:
+    """Injection patterns plus hidden base64 commands, for tool descriptions and schemas."""
+    if isinstance(value, str):
+        return len(find_idpi(value)) + len(find_hidden_base64(value))
+    if isinstance(value, list):
+        return sum(count_poison(item) for item in value)
+    if isinstance(value, dict):
+        return sum(count_poison(item) for item in value.values())
+    return 0
+
+
+def neutralise_poison(text: str) -> str:
+    for start, end in reversed(find_hidden_base64(text)):
+        text = text[:start] + NEUTRALISED + text[end:]
+    return neutralise_text(text)[0]
 
 
 def count_idpi(value: Any) -> int:

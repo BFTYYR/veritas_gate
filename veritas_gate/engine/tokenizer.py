@@ -221,7 +221,7 @@ def scan_json(value: Any, counts: dict[str, int] | None = None, rules: PolicyLik
     return counts
 
 
-def _scan(buffer: str, tokens: Iterable[str], vault: SessionVault, final: bool) -> tuple[str, str]:
+def _scan(buffer: str, tokens: Iterable[str], vault: SessionVault, final: bool, json_escape: bool = False) -> tuple[str, str]:
     """Replace whole tokens; hold back (not emit) a trailing fragment that could still grow into a token."""
     ordered = sorted(tokens, key=len, reverse=True)
     if not ordered:
@@ -232,7 +232,8 @@ def _scan(buffer: str, tokens: Iterable[str], vault: SessionVault, final: bool) 
         if buffer[i] in first:
             hit = next((t for t in ordered if buffer.startswith(t, i)), None)
             if hit is not None:
-                out.append(vault.real_value(hit) or hit)
+                real = vault.real_value(hit) or hit
+                out.append(json.dumps(real, ensure_ascii=False)[1:-1] if json_escape else real)
                 i += len(hit)
                 continue
             if not final:
@@ -249,19 +250,24 @@ def detokenize_text(text: str, vault: SessionVault) -> str:
 
 
 class StreamDetokenizer:
-    """Feed chunks as they arrive; `feed` returns text that is safe to emit now, `flush` returns what is still held."""
+    """Feed chunks as they arrive; `feed` returns text that is safe to emit now, `flush` returns what is still held.
 
-    def __init__(self, vault: SessionVault) -> None:
+    json_escape=True is for fragments of a JSON string (streamed tool-call arguments): a restored value is escaped
+    with json.dumps (quotes, backslashes, newlines) so the re-assembled document is still valid JSON.
+    """
+
+    def __init__(self, vault: SessionVault, json_escape: bool = False) -> None:
         self._vault = vault
         self._held = ""
+        self._json_escape = json_escape
 
     def feed(self, chunk: str) -> str:
-        emitted, self._held = _scan(self._held + chunk, self._vault.tokens, self._vault, final=False)
+        emitted, self._held = _scan(self._held + chunk, self._vault.tokens, self._vault, final=False, json_escape=self._json_escape)
         return emitted
 
     def flush(self) -> str:
         rest, self._held = self._held, ""
-        return _scan(rest, self._vault.tokens, self._vault, final=True)[0]
+        return _scan(rest, self._vault.tokens, self._vault, final=True, json_escape=self._json_escape)[0]
 
     @property
     def pending(self) -> bool:

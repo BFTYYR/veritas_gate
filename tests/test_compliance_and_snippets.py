@@ -49,7 +49,8 @@ def test_report_numbers_are_exact_and_the_chain_is_verified(tmp_path):
     report = compliance_report.build_report(_filled(tmp_path / "ledger.db"), latency={"p50": 1.2, "p95": 3.4, "samples": 50})
     assert report["chain"]["verdict"] == "VERIFIED" and report["chain"]["status"] == "OK" and report["chain"]["entries"] == 6
     totals = report["audit"]["totals"]
-    assert totals == {"llm_requests": 2, "mcp_calls": 2, "mcp_blocked": 2, "idpi_detected": 5, "idpi_blocked": 2, "blocked": 3}
+    assert totals == {"llm_requests": 2, "mcp_calls": 2, "mcp_blocked": 2, "idpi_detected": 5, "idpi_blocked": 2, "blocked": 3,
+                      "tool_poisoning": 0, "rug_pulls": 0, "exfil_beacons": 0}
     assert report["audit"]["categories"]["IBAN"] == {"blocked": 1, "masked": 3, "observed": 0}
     assert report["audit"]["categories"]["APIKEY"] == {"blocked": 1, "masked": 1, "observed": 0} and "IDPI" not in report["audit"]["categories"]
     assert report["audit"]["mcp_servers"] == {"files": 2}
