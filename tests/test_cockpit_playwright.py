@@ -10,6 +10,8 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from tests.conftest import PROMPT, SECRETS
+from tests.test_file_airlock import _docx
+from veritas_gate.policy.rules import PolicyRules
 
 PROOF = Path(__file__).resolve().parents[1] / "artifacts" / "veritas_ui_proof"
 VIEWPORTS = {"mobile-390x844": (390, 844), "desktop-1440x900": (1440, 900)}
@@ -166,12 +168,12 @@ def test_reduced_motion_disables_animation_and_transitions(browser, make_proxy):
 
 def test_source_has_no_innerhtml_no_cdn_no_inline_script():
     web = Path(__file__).resolve().parents[1] / "veritas_gate" / "web"
-    for name in ("cockpit.js", "index.html", "cockpit.css"):
+    for name in ("app.js", "index.html", "styles.css"):
         text = (web / name).read_text(encoding="utf-8")
         assert "innerHTML" not in text and "outerHTML" not in text and "insertAdjacentHTML" not in text and "document.write" not in text, name
         assert "http://" not in text and "https://" not in text and "//cdn" not in text, name
     html = (web / "index.html").read_text(encoding="utf-8")
-    assert ("<script>" not in html and 'src="cockpit.js"' in html) or 'src="/cockpit.js"' in html
+    assert "<script>" not in html and 'src="/app.js"' in html and 'href="/styles.css"' in html
 
 
 @pytest.mark.parametrize("label", list(VIEWPORTS))
@@ -257,5 +259,96 @@ def test_v2_reduced_motion_removes_the_panel_transition(browser, make_proxy):
     context, page, _ = _open(browser, proxy, VIEWPORTS["mobile-390x844"], reduced_motion="reduce")
     try:
         assert page.evaluate("getComputedStyle(document.getElementById('connect-panel')).transitionDuration") == "0s"
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("label", list(VIEWPORTS))
+def test_v3_file_airlock_and_siem_cards_work_in_a_real_browser(browser, make_proxy, label, tmp_path):
+    proxy = make_proxy(policy=PolicyRules.from_dict({"allowed_upstream_hosts": ["127.0.0.1"], "agent_quotas": {"*": {"max_requests_per_hour": 1000}}}))
+    for action, counts in (("TOOL_POISONING", {"IDPI": 2}), ("TOOL_POISONING", {"IDPI": 1}), ("MCP_RUG_PULL_DETECTED", {}), ("EXFIL_BEACON", {"EXFIL": 3})):
+        proxy.app.ledger.append(session_id="mcp1", provider="mcp_files__list__s2c", mode="REDACT_FORWARD", counts=counts, action=action)
+    context, page, seen = _open(browser, proxy, VIEWPORTS[label], accept_downloads=True)
+    try:
+        expect(page.locator("#stat-poison")).to_have_text("2", timeout=15000)
+        expect(page.locator("#stat-rug")).to_have_text("1")
+        expect(page.locator("#stat-beacon")).to_have_text("3")
+        expect(page.locator("#allowlist-summary")).to_contain_text("AÇIK: 127.0.0.1")
+        expect(page.locator("#allowlist-summary")).to_contain_text("ajan kotası: 1")
+        assert page.evaluate("getComputedStyle(document.querySelector('#stat-poison')).fontVariantNumeric").find("tabular-nums") >= 0
+
+        panel_style = page.locator("#airlock-result").evaluate("e => { const s = getComputedStyle(e); return [s.transitionDuration, s.transitionTimingFunction]; }")
+        assert panel_style[0] == "0.26s" and "cubic-bezier(0.22, 1, 0.36, 1)" in panel_style[1]
+        assert page.locator("#airlock-result").bounding_box()["height"] < 1 and page.get_attribute("#airlock-result", "inert") is not None
+        assert page.locator("#drop-zone").bounding_box()["height"] >= 44
+
+        note = tmp_path / "note.txt"
+        note.write_text(PROMPT, encoding="utf-8")
+        page.set_input_files("#airlock-file", str(note))
+        expect(page.locator("#airlock-result")).to_have_attribute("data-open", "true", timeout=15000)
+        expect(page.locator("#airlock-status")).to_contain_text("maskelendi")
+        assert "IBAN" in page.inner_text("#airlock-counts") and "EMAIL" in page.inner_text("#airlock-counts")
+        with page.expect_download() as masked_txt:
+            page.click("#airlock-download")
+        saved = tmp_path / "masked.txt"
+        masked_txt.value.save_as(str(saved))
+        text = saved.read_text(encoding="utf-8")
+        assert masked_txt.value.suggested_filename == "maskeli_note.txt" and "«VG:IBAN:01»" in text and not [v for v in SECRETS.values() if v in text]
+
+        report = tmp_path / "report.docx"
+        report.write_bytes(_docx())
+        page.set_input_files("#airlock-file", str(report))
+        expect(page.locator("#airlock-status")).to_contain_text("report.docx", timeout=15000)
+        with page.expect_download() as masked_docx:
+            page.click("#airlock-download")
+        saved_docx = tmp_path / "masked.docx"
+        masked_docx.value.save_as(str(saved_docx))
+        import zipfile
+
+        with zipfile.ZipFile(saved_docx) as archive:
+            assert archive.testzip() is None and not [v for v in SECRETS.values() if v.encode() in archive.read("word/document.xml")]
+
+        bad = tmp_path / "tool.exe"
+        bad.write_bytes(b"MZ")
+        page.set_input_files("#airlock-file", str(bad))
+        expect(page.locator("#airlock-status")).to_contain_text("415", timeout=15000)
+
+        for button, fmt, prefix in (("#siem-ocsf", "ocsf", '{"activity_id"'), ("#siem-cef", "cef", "CEF:0|VeritasGate|VeritasGate|3.0|")):
+            with page.expect_response(lambda r, f=fmt: f"/api/export-siem?format={f}" in r.url) as answer, page.expect_download() as download:
+                page.click(button)
+            assert answer.value.status == 200
+            exported = tmp_path / f"siem.{fmt}"
+            download.value.save_as(str(exported))
+            body = exported.read_text(encoding="utf-8")
+            assert body.startswith(prefix) and not [v for v in SECRETS.values() if v in body]
+            if fmt == "ocsf":
+                events = [json.loads(line) for line in body.splitlines()]
+                assert all(e["metadata"]["version"] == "1.9.0" and e["class_uid"] == 2004 for e in events)
+
+        metrics = page.evaluate("({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})")
+        assert metrics["sw"] <= metrics["cw"], metrics
+        offenders = page.evaluate(
+            """() => [...document.querySelectorAll('body *')].filter(e => { const r = e.getBoundingClientRect();
+                 return r.width > 0 && (r.right > document.documentElement.clientWidth + 1 || r.left < -1); }).map(e => e.tagName + '#' + e.id)"""
+        )
+        assert offenders == []
+        small = page.evaluate(
+            """() => [...document.querySelectorAll('button, a[href], input')].filter(e => { const r = e.getBoundingClientRect();
+                 return r.height > 0 && (r.height < 43.5 || r.width < 43.5); }).map(e => (e.id || e.className) + ' ' + Math.round(e.getBoundingClientRect().height))"""
+        )
+        assert small == [], small
+        assert seen["page_errors"] == [] and seen["external"] == [], seen
+        assert [m for m in seen["console_errors"] if "415" not in m] == [], seen["console_errors"]  # the deliberate .exe upload is the only expected failed request
+        _shot(page, f"cockpit_{label}_v3")
+    finally:
+        context.close()
+
+
+def test_v3_reduced_motion_removes_the_airlock_transition(browser, make_proxy):
+    proxy = make_proxy()
+    context, page, _ = _open(browser, proxy, VIEWPORTS["mobile-390x844"], reduced_motion="reduce")
+    try:
+        assert page.evaluate("getComputedStyle(document.getElementById('airlock-result')).transitionDuration") == "0s"
+        assert page.evaluate("getComputedStyle(document.getElementById('drop-zone')).transitionDuration") == "0s"
     finally:
         context.close()

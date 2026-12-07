@@ -5,9 +5,11 @@ import argparse
 import json
 import os
 import socket
+import sqlite3
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from veritas_gate import __version__, snippets
@@ -98,13 +100,49 @@ def _free_port(host: str, port: int) -> bool:
         return probe.connect_ex((host, port)) != 0
 
 
+def _repo_state() -> dict:
+    """Status of the git hook and cartridge when running from a checkout; a packaged copy has neither and that is fine."""
+    root = Path(__file__).resolve().parents[1]
+    checkout = (root / ".git").exists()
+    return {"checkout": checkout, "root": str(root), "pre_push_hook": (root / ".git" / "hooks" / "pre-push").is_file() if checkout else None,
+            "cartridge": (root / ".ai_company_cartridge.json").is_file()}
+
+
+def _policy_state(path: str | None) -> dict:
+    target = Path(path) if path else Path("veritas_policy.json")
+    if not target.is_file():
+        return {"path": str(target), "present": False, "valid": True, "detail": "no policy file: built-in defaults"}
+    try:
+        PolicyRules.load(target)
+    except (PolicyError, OSError) as exc:
+        return {"path": str(target), "present": True, "valid": False, "detail": str(exc)}
+    return {"path": str(target), "present": True, "valid": True, "detail": "valid"}
+
+
+def _wal_state(path: Path) -> dict:
+    try:
+        with closing(sqlite3.connect(path)) as conn:
+            mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    except sqlite3.Error as exc:
+        return {"journal_mode": None, "wal": False, "detail": str(exc)}
+    return {"journal_mode": mode, "wal": mode == "wal", "detail": mode}
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     checks: list[tuple[str, bool, str]] = [("python >= 3.12", sys.version_info >= (3, 12), sys.version.split()[0])]
     ledger = _ledger(args)
     chain = ledger.verify_chain()
+    wal = _wal_state(ledger.path)
+    policy = _policy_state(args.policy)
+    repo = _repo_state()
+    port_free = _free_port("127.0.0.1", args.port)
     checks.append(("ledger writable", os.access(ledger.path.parent, os.W_OK), str(ledger.path)))
     checks.append(("ledger chain intact", chain.ok, f"{chain.entries} entries, {chain.status}"))
-    checks.append(("port free", _free_port("127.0.0.1", args.port), f"127.0.0.1:{args.port}"))
+    checks.append(("sqlite WAL", wal["wal"], wal["detail"]))
+    checks.append(("port free", port_free, f"127.0.0.1:{args.port}"))
+    checks.append(("policy valid", policy["valid"], policy["detail"]))
+    hook = "n/a (packaged copy)" if not repo["checkout"] else ("pre-push hook installed" if repo["pre_push_hook"] else "pre-push hook missing")
+    checks.append(("git hook", repo["pre_push_hook"] is not False, hook))
     with tempfile.TemporaryDirectory() as scratch:
         probe = Ledger(Path(scratch) / "probe.db")
         probe.append(session_id="doctor", provider="cli", mode="AUDIT_ONLY", counts={}, action="ALLOWED")
@@ -114,10 +152,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append(("clipboard backend", True, "windows"))
     except OSError as exc:
         checks.append(("clipboard backend", False, str(exc)))
+    healthy = all(ok for _, ok, _ in checks)
+    if args.json:
+        print(json.dumps({"verdict": "PASS" if healthy else "FAIL", "version": __version__,
+                          "checks": [{"name": name, "ok": ok, "detail": detail} for name, ok, detail in checks],
+                          "port": {"number": args.port, "free": port_free}, "sqlite": wal,
+                          "chain": {"status": chain.status, "ok": chain.ok, "entries": chain.entries, "head_hash": chain.head_hash},
+                          "policy": policy, "hooks": repo}, ensure_ascii=False, indent=2))
+        return EXIT_OK if healthy else EXIT_ERROR
     width = max(len(name) for name, _, _ in checks)
     for name, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL'}  {name:<{width}}  {detail}")
-    return EXIT_OK if all(ok for _, ok, _ in checks) else EXIT_ERROR
+    return EXIT_OK if healthy else EXIT_ERROR
 
 
 def cmd_export_report(args: argparse.Namespace) -> int:
@@ -254,6 +300,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     doc = sub.add_parser("doctor", help="self-check")
     doc.add_argument("--port", type=int, default=8787)
+    doc.add_argument("--policy", default=None, help="policy file to validate (default ./veritas_policy.json if present)")
+    doc.add_argument("--json", action="store_true", help="machine-readable result")
     doc.set_defaults(run=cmd_doctor)
 
     exp = sub.add_parser("export-report", help="KVKK/GDPR summary report (counts only, no secrets)")
@@ -305,6 +353,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")  # tokens contain non-ASCII guillemets; the console code page must not decide the bytes
     args = build_parser().parse_args(argv)
     try:
         return args.run(args)

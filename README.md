@@ -11,12 +11,14 @@ Python 3.12, standard library only at runtime. No telemetry, no CDN, no remote c
 | Module | Path | Job |
 |---|---|---|
 | Engine | `veritas_gate/engine` | TR phones (7 formats), IBAN (mod-97), TCKN (mod-11), cards (Luhn), e-mail, API keys (`sk-`, `ghp_`, `AIza`, `AKIA`, Bearer, PEM), JWT, plus company terms. Dates, versions, amounts and plain numbers are never touched. Reversible tokens `«VG:IBAN:01»` or format-preserving synthetic values. JSON hidden inside strings (OpenAI `tool_calls[].function.arguments`) is tokenized structurally and stays valid JSON. |
-| Proxy | `veritas_gate/proxy` | `127.0.0.1:8787`. OpenAI chat/responses and Anthropic messages, including `tool_calls`, `tool_use` and `tool_result`; JSON and live SSE with chunk-safe restore. SSRF guard. Measured p50/p95 inline latency. `fail_closed` (default): a screening or ledger failure returns HTTP 503 and nothing leaves. |
-| MCP guard | `veritas_gate/mcp_guard` | `mcp-wrap` puts any stdio MCP server behind the gate (NDJSON and `Content-Length` framing, batches). Arguments are tokenized or blocked with `-32001 VERITAS_POLICY_BLOCKED` (the server gets 0 bytes); results are scanned for indirect prompt injection and leaked secrets. |
-| Policy | `veritas_gate/policy` | `veritas_policy.json`: exact secret terms (case-insensitive), custom regexes (ReDoS-screened), per-agent modes through the `X-Veritas-Agent` header. |
-| Airlock | `veritas_gate/airlock` | Masks sensitive clipboard text, keeps it out of Windows clipboard history, restores tokens when an answer is copied back. |
+| Proxy | `veritas_gate/proxy` | `127.0.0.1:8787`. OpenAI chat/responses and Anthropic messages, including `tool_calls`, `tool_use` and `tool_result`; JSON and live SSE with chunk-safe restore; tool-call arguments restored in a stream are JSON-escaped, so a PEM block or a value with quotes still reassembles into valid JSON. Markdown/HTML image and link beacons in model output (`![x](https://host/p.png?d=<secret>)`) are neutralised to `[VERITAS_EXFIL_BEACON_BLOCKED]` (cut in `BLOCK_ON_LEAK`). SSRF guard. Measured p50/p95 inline latency. `fail_closed` (default): a screening or ledger failure returns HTTP 503 and nothing leaves. |
+| MCP guard | `veritas_gate/mcp_guard` | `mcp-wrap` puts any stdio MCP server behind the gate (NDJSON and `Content-Length` framing, batches). Arguments are tokenized or blocked with `-32001 VERITAS_POLICY_BLOCKED` (the server gets 0 bytes); results are scanned for indirect prompt injection and leaked secrets. `tools/list` is screened for tool poisoning (hidden instructions, `<IMPORTANT>`, secret-path reads, base64 commands) and every tool definition is pinned by SHA-256: a silent change in the same session is a rug pull and the tool is blocked. Launchers are limited to `npx uvx python python3 node docker deno`; shells are refused (CVE-2026-30623) unless `--allow-binary <name>` or `allowed_binaries` in the policy says otherwise. |
+| Policy | `veritas_gate/policy` | `veritas_policy.json`: exact secret terms (case-insensitive), custom regexes (ReDoS-screened), per-agent modes through the `X-Veritas-Agent` header, `allowed_upstream_hosts` (shadow-AI allow-list: other providers get HTTP 403 `VERITAS_PROVIDER_DENIED`) and integer `agent_quotas` per fixed clock hour (HTTP 429 `VERITAS_QUOTA_EXCEEDED`). |
+| Airlock | `veritas_gate/airlock` | Masks sensitive clipboard text, keeps it out of Windows clipboard history, restores tokens when an answer is copied back. `file_airlock` masks `.txt .md .log .csv .json .xml .docx .xlsx` with the structure intact (see below). |
 | Ledger | `veritas_gate/audit` | SQLite WAL, SHA-256 hash chain. Any edit or deletion in the middle is `TAMPER_DETECTED`. Raw values are never stored. `compliance_report` renders the KVKK / GDPR / ISO-42001 evidence report. |
-| Cockpit | `veritas_gate/web` | Dark page at `http://127.0.0.1:8787/`: live health, p50/p95, MCP and injection counters, mode switch, mask/restore lab, chain verification, one-click audit report, "30 saniyede bağla" panel. |
+| Cockpit | `veritas_gate/web` | Dark page at `http://127.0.0.1:8787/`: live health, p50/p95, MCP and injection counters, mode switch, mask/restore lab, chain verification, one-click audit report, "30 saniyede bağla" panel, file airlock card (drop a file, download the masked copy), SIEM and threat card (poisoning / rug-pull / beacon counters, OCSF and CEF download, provider allow-list summary). |
+| SIEM | `veritas_gate/audit/siem_exporter.py` | Ledger as OCSF 1.9.0 Detection Finding (JSON Lines) or ArcSight CEF. Counts and hashes only, so the export holds no personal data. |
+| Bench | `veritas_gate/bench` | `bench --requests 500 --json`: offline tokenizer + detokenizer + ledger latency (p50/p95/p99) and requests per second on a seeded TR/EN corpus. |
 
 ## Modes
 
@@ -50,11 +52,37 @@ A second start only opens the cockpit of the running instance.
 {
   "exact_terms": ["Operation Falcon"],
   "custom_patterns": [{"name": "ticket", "pattern": "VG-\\d{5}"}],
-  "agents": {"support-bot": "BLOCK_ON_LEAK", "dev-agent": "REDACT_FORWARD"}
+  "agents": {"support-bot": "BLOCK_ON_LEAK", "dev-agent": "REDACT_FORWARD"},
+  "allowed_binaries": ["bash"],
+  "allowed_upstream_hosts": ["api.openai.com", "api.anthropic.com"],
+  "agent_quotas": {"support-bot": {"max_requests_per_hour": 120, "max_payload_bytes": 200000}, "*": {"max_requests_per_hour": 600}}
 }
 ```
 
 Patterns with nested or alternated repeats, back-references, empty matches or more than 12 quantifiers are rejected at load.
+
+## File airlock
+
+```powershell
+python -m veritas_gate sanitize-file contract.docx --out contract.masked.docx
+python -m veritas_gate unmask-file answer.docx --out answer.restored.docx --session <session_id>
+```
+
+HTTP: `POST /api/sanitize-file` with `{"filename": "a.xlsx", "content_base64": "...", "session_id": optional}` returns the masked file as base64, `entity_counts` and a `session_id`; `POST /api/unmask-file` restores it (the vault lives in proxy memory). Only text inside strings and text nodes is replaced, so JSON, CSV, XML and OOXML stay valid. Caps: 5 MB input, 10 MB unzipped, 200 zip entries; `../` or absolute zip paths, and any `DOCTYPE`/`ENTITY` (XXE) are rejected with a stable code (`ZIP_BOMB_REJECTED`, `PATH_TRAVERSAL_REJECTED`, `XXE_REJECTED`). Every operation is one ledger row (kind and counts, never a value or a file name).
+
+The CLI keeps the restore vault in `~/.veritas_gate/vaults/<session>.json` (override with `--vault-dir`). That file holds the real values: it is deleted by `unmask-file` unless you pass `--keep-vault`.
+
+## SIEM export, doctor, bundle, benchmark
+
+```powershell
+python -m veritas_gate export-siem --format ocsf --out findings.jsonl
+python -m veritas_gate export-siem --format cef --out findings.cef
+python -m veritas_gate doctor --json
+python -m veritas_gate bench --requests 500 --json
+python packaging/build_windows_bundle.py
+```
+
+`packaging/build_windows_bundle.py` writes `artifacts/release/veritas_gate_win_portable.zip` (no tests, git data, databases, keys or bytecode; it re-opens the zip and prints `CLEAN=True`). `install_veritas_startup.ps1` is an opt-in per-user autostart (a shortcut in your own Startup folder, `-Uninstall` removes it, no administrator rights).
 
 ## Evidence
 
@@ -71,7 +99,8 @@ hash and a KVKK / GDPR / ISO-42001 mapping table. The mapping is informational, 
 
 - Removal of the newest ledger rows cannot be seen from the chain alone. Keep `head_hash` elsewhere and pass it back with `--anchor`.
 - Detection is pattern plus checksum based. A secret in a shape no detector or policy rule knows is not caught.
-- Streamed tool-call arguments are restored token by token; a restored value that contains quotes or line breaks (a PEM block) is only guaranteed valid JSON in non-streaming responses.
+- File airlock: a secret split across two Word runs is not recognised; numeric Excel cells are never rewritten (a TCKN stored as a number stays); text files must be UTF-8; JSON is restored value by value, so only files written in the usual `json.dumps` style come back byte-identical.
+- The beacon guard is a heuristic on query/path shape: it will not catch exfiltration that hides in a short, ordinary-looking URL.
 - Injection detection is a pattern list: it catches the common phrasings, not every possible attack.
 - The upstream provider still sees the structure of your text; only the sensitive values are replaced.
 

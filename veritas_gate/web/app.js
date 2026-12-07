@@ -41,6 +41,10 @@
       $("stat-ledger").textContent = String(stats.ledger_entries);
       $("stat-mcp").textContent = String(stats.mcp_calls);
       $("stat-idpi").textContent = String(stats.idpi_blocked);
+      $("stat-poison").textContent = String(stats.tool_poisoning || 0);
+      $("stat-rug").textContent = String(stats.rug_pulls || 0);
+      $("stat-beacon").textContent = String(stats.exfil_beacons || 0);
+      await refreshPolicy();
       const lat = stats.latency_ms || {};
       $("lat-p50").textContent = lat.p50 == null ? "–" : lat.p50.toFixed(1);
       $("lat-p95").textContent = lat.p95 == null ? "–" : lat.p95.toFixed(1);
@@ -148,6 +152,104 @@
       $("copy-status").textContent = "Metin seçildi: Ctrl+C ile kopyalayın";
     }
   });
+
+  // ---- file airlock ----------------------------------------------------------------------------------------------
+  const MAX_FILE = 5 * 1024 * 1024;
+  let maskedFile = null;
+
+  function toBase64(bytes) {
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }
+  function fromBase64(text) {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+  function setReveal(panel, open) {
+    panel.dataset.open = String(open);
+    if (open) panel.removeAttribute("inert"); else panel.setAttribute("inert", "");
+  }
+  function saveBlob(blob, name) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+  }
+
+  async function airlock(file) {
+    const status = $("airlock-status");
+    maskedFile = null;
+    setReveal($("airlock-result"), false);
+    if (file.size > MAX_FILE) { status.textContent = "Dosya 5 MB sınırını aşıyor."; return; }
+    status.textContent = "Maskeleniyor: " + file.name;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const result = await api("/api/sanitize-file", { method: "POST", body: JSON.stringify({ filename: file.name, content_base64: toBase64(bytes) }) });
+    if (result.status !== 200) {
+      const error = result.body.error || {};
+      status.textContent = "Reddedildi (" + result.status + "): " + (error.type || "hata") + (error.message ? " · " + error.message : "");
+      return;
+    }
+    const total = Object.values(result.body.entity_counts).reduce((sum, n) => sum + n, 0);
+    status.textContent = file.name + " · " + total + " değer maskelendi · oturum " + result.body.session_id.slice(0, 8);
+    const chips = $("airlock-counts");
+    chips.replaceChildren();
+    for (const [kind, count] of Object.entries(result.body.entity_counts)) {
+      const item = document.createElement("li");
+      item.textContent = kind + " × " + count;
+      chips.appendChild(item);
+    }
+    maskedFile = { name: "maskeli_" + file.name, bytes: fromBase64(result.body.content_base64) };
+    setReveal($("airlock-result"), true);
+    refresh();
+  }
+
+  $("airlock-file").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    if (file) airlock(file);
+  });
+  const zone = $("drop-zone");
+  for (const name of ["dragenter", "dragover"]) zone.addEventListener(name, (event) => { event.preventDefault(); zone.dataset.over = "true"; });
+  for (const name of ["dragleave", "drop"]) zone.addEventListener(name, (event) => { event.preventDefault(); zone.dataset.over = "false"; });
+  zone.addEventListener("drop", (event) => {
+    const file = event.dataTransfer && event.dataTransfer.files[0];
+    if (file) airlock(file);
+  });
+  $("airlock-download").addEventListener("click", () => {
+    if (maskedFile) saveBlob(new Blob([maskedFile.bytes], { type: "application/octet-stream" }), maskedFile.name);
+  });
+
+  // ---- SIEM export -----------------------------------------------------------------------------------------------
+  async function siem(format, name) {
+    const status = $("siem-status");
+    status.textContent = "Dışa aktarım hazırlanıyor…";
+    try {
+      const response = await fetch("/api/export-siem?format=" + format, { headers: token ? { "X-VeritasGate-Token": token } : {}, cache: "no-store" });
+      if (response.status !== 200) { status.textContent = "Dışa aktarım alınamadı (" + response.status + ")"; return; }
+      saveBlob(await response.blob(), name);
+      status.textContent = "İndirildi: " + name;
+    } catch (error) {
+      status.textContent = "Dışa aktarım alınamadı: sunucuya ulaşılamıyor";
+    }
+  }
+  $("siem-ocsf").addEventListener("click", () => siem("ocsf", "veritas_gate_ocsf_1.9.0.jsonl"));
+  $("siem-cef").addEventListener("click", () => siem("cef", "veritas_gate_arcsight.cef"));
+
+  async function refreshPolicy() {
+    const result = await api("/api/policy");
+    if (result.status !== 200) return;
+    const policy = result.body.policy || {};
+    const hosts = policy.allowed_upstream_hosts || [];
+    const quotas = Object.keys(policy.agent_quotas || {}).length;
+    $("allowlist-summary").textContent = (hosts.length
+      ? "Sağlayıcı beyaz listesi AÇIK: " + hosts.join(", ")
+      : "Sağlayıcı beyaz listesi kapalı · erişilen: " + (result.body.upstream_hosts || []).join(", ")) + " · ajan kotası: " + quotas;
+  }
 
   refresh();
   setInterval(refresh, 4000);

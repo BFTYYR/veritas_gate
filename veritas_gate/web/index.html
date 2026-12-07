@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>VERITAS-GATE Kokpit</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/cockpit.css">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="bar">
@@ -76,6 +76,37 @@
       <p id="report-status" class="note" role="status"></p>
     </section>
 
+    <section aria-labelledby="h-airlock">
+      <h2 id="h-airlock">Dosya airlock</h2>
+      <p class="note">.txt .md .log .csv .json .xml .docx .xlsx · yapı korunur, hassas değerler jetona çevrilir. Dosya yerel geçitten çıkmaz (en çok 5 MB).</p>
+      <label id="drop-zone" class="drop" for="airlock-file" data-over="false">
+        <span class="drop-title">Dosyayı buraya bırakın ya da seçin</span>
+        <input id="airlock-file" type="file" accept=".txt,.md,.log,.csv,.json,.xml,.docx,.xlsx">
+      </label>
+      <p id="airlock-status" class="note" role="status">Henüz dosya seçilmedi.</p>
+      <div id="airlock-result" class="reveal" data-open="false" inert>
+        <div class="reveal-inner">
+          <ul id="airlock-counts" class="chips" aria-label="Maskelenen veri türleri"></ul>
+          <div class="actions"><button type="button" id="airlock-download" class="btn primary">Güvenli (maskeli) dosyayı indir</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-siem">
+      <h2 id="h-siem">Kurumsal SIEM ve tehdit</h2>
+      <dl class="stats">
+        <div class="stat"><dt>Araç zehirleme</dt><dd id="stat-poison">0</dd></div>
+        <div class="stat"><dt>Rug-pull engeli</dt><dd id="stat-rug">0</dd></div>
+        <div class="stat"><dt>Sızıntı işareti (beacon)</dt><dd id="stat-beacon">0</dd></div>
+      </dl>
+      <p id="allowlist-summary" class="facts" role="status">Sağlayıcı beyaz listesi okunuyor…</p>
+      <div class="actions">
+        <button type="button" id="siem-ocsf" class="btn primary">OCSF 1.9.0 indir (JSONL)</button>
+        <button type="button" id="siem-cef" class="btn">CEF indir (ArcSight)</button>
+      </div>
+      <p id="siem-status" class="note" role="status">Yalnız sayılar ve özetler dışa aktarılır; kişisel veri yoktur.</p>
+    </section>
+
     <section aria-labelledby="h-connect">
       <h2 id="h-connect">30 saniyede bağla</h2>
       <button type="button" id="connect-toggle" class="btn" aria-expanded="false" aria-controls="connect-panel">Bağlantı ayarlarını göster</button>
@@ -96,6 +127,6 @@
       </div>
     </section>
   </main>
-  <script src="/cockpit.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

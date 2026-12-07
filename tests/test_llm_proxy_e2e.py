@@ -162,7 +162,7 @@ def test_cockpit_assets_are_served_with_a_strict_csp_and_no_external_resource(ma
     assert status == 200 and headers["content-type"].startswith("text/html")
     assert "script-src 'self'" in headers["content-security-policy"] and "default-src 'self'" in headers["content-security-policy"]
     assert b"http://" not in raw and b"https://" not in raw
-    assert proxy.request("GET", "/cockpit.js")[0] == 200 and proxy.request("GET", "/cockpit.css")[0] == 200
+    assert proxy.request("GET", "/app.js")[0] == 200 and proxy.request("GET", "/styles.css")[0] == 200
 
 
 # ------------------------------------------------------------------ guards
