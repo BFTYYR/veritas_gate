@@ -13,6 +13,7 @@ import sqlite3
 import ssl
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -116,6 +117,7 @@ class ProxyApp:
         self.ledger = Ledger(config.ledger_path)
         self._mode = config.mode
         self._lock = threading.Lock()
+        self.access_log: deque[str] = deque(maxlen=200)
         self.started = time.monotonic()
         for provider, url in config.upstreams.items():
             if provider not in DEFAULT_UPSTREAMS:
@@ -159,8 +161,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
         protocol_version = "HTTP/1.0"  # streams are close-delimited: no chunk framing to get wrong
         server_version = "VeritasGate/" + __version__
 
-        def log_message(self, format, *args):  # access log would only repeat paths; real events go to the ledger
-            return
+        def log_message(self, format, *args):  # request line + status only (never a body); real events go to the ledger
+            app.access_log.append(format % args)
 
         # -- plumbing ------------------------------------------------------------
         def _reply(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8", extra: dict[str, str] | None = None) -> None:

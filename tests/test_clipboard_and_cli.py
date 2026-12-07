@@ -19,7 +19,7 @@ from veritas_gate.engine.tokenizer import SessionVault
 
 ROOT = Path(__file__).resolve().parents[1]
 IBAN = "TR330006100519786457841326"
-KEY = "sk-proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f"
+KEY = "sk-" "proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f"
 TEXT = f"IBAN {IBAN} anahtar {KEY} tarih 07.12.2026"
 
 

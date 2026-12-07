@@ -224,8 +224,9 @@ def test_proxy_binds_loopback_only(make_proxy):
     "https:///nohost",
 ])
 def test_ssrf_guard_refuses_private_metadata_plain_http_and_unlisted_hosts(url):
-    with pytest.raises(UpstreamRefused):
+    with pytest.raises(UpstreamRefused) as refused:
         resolve_upstream(url, ProxyConfig())
+    assert str(refused.value)
 
 
 def test_loopback_mock_is_allowed_only_when_the_test_flag_is_set(upstream):

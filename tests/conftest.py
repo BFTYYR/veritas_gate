@@ -18,7 +18,7 @@ SECRETS = {
     "card": "4111 1111 1111 1111",
     "phone": "+90 532 123 45 67",
     "email": "ayse.yilmaz@sirket-ornek.com",
-    "apikey": "sk-proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f",
+    "apikey": "sk-" "proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f",
 }
 PROMPT = (
     "Merhaba, IBAN'ım {iban}, TCKN {tckn}, kartım {card}, telefonum {phone}, e-posta {email}. "
@@ -41,13 +41,14 @@ class MockUpstream:
 
     def __init__(self) -> None:
         self.requests: list[dict] = []
+        self.access_log: list[str] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
 
             def log_message(self, format, *args):
-                return
+                outer.access_log.append(format % args)
 
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))

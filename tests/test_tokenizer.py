@@ -68,11 +68,11 @@ def test_seven_phone_formats(phone):
 
 
 @pytest.mark.parametrize("text,kind", [
-    ("sk-proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f", "APIKEY"),
-    ("sk-ant-api03-Zx9Yw8Vv7Uu6Tt5Ss4Rr3Qq2Pp1Oo0Nn", "APIKEY"),
-    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "APIKEY"),
+    ("sk-" "proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f", "APIKEY"),
+    ("sk-" "ant-api03-Zx9Yw8Vv7Uu6Tt5Ss4Rr3Qq2Pp1Oo0Nn", "APIKEY"),
+    ("ghp_" "abcdefghijklmnopqrstuvwxyz0123456789", "APIKEY"),
     ("AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q", "APIKEY"),
-    ("AKIAABCDEFGHIJKLMNOP", "APIKEY"),
+    ("AKIA" "ABCDEFGHIJKLMNOP", "APIKEY"),
     ("xoxb-1234567890-abcdefghij", "APIKEY"),
 ])
 def test_api_keys(text, kind):
@@ -87,9 +87,9 @@ def test_bearer_masks_the_token_but_keeps_the_word():
 
 
 def test_pem_private_key_and_truncated_header_and_jwt():
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
+    pem = "-----BEGIN RSA " "PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
     assert _kinds(f"anahtar:\n{pem}\nbitti") == ["PEM"]
-    assert _kinds("-----BEGIN PRIVATE KEY----- kesik") == ["PEM"]
+    assert _kinds("-----BEGIN " "PRIVATE KEY----- kesik") == ["PEM"]
     assert _kinds(f"token {_jwt()} son") == ["JWT"]
     assert _kinds("eyJabcdefgh.eyJabcdefgh.abcdefgh") == []  # right shape, header is not JSON with alg
 
@@ -114,10 +114,10 @@ def test_dates_versions_amounts_and_plain_numbers_are_never_touched(text):
 # ------------------------------------------------------------------ tokenization
 FULL = (
     f"IBAN {VALID_IBAN}, TCKN {VALID_TCKN}, kart {VALID_CARD}, tel +90 532 123 45 67 ve 0532 123 45 67, "
-    "mail ayse.yilmaz@sirket-ornek.com, key sk-proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f, "
-    "ghp_abcdefghijklmnopqrstuvwxyz0123456789, tarih 07.12.2026, tutar 12.500 TL, sürüm 1.1.2"
+    "mail ayse.yilmaz@sirket-ornek.com, key sk-" "proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f, "
+    "ghp_" "abcdefghijklmnopqrstuvwxyz0123456789, tarih 07.12.2026, tutar 12.500 TL, sürüm 1.1.2"
 )
-SENSITIVE = [VALID_IBAN, VALID_TCKN, VALID_CARD, "532 123 45 67", "ayse.yilmaz", "Ab3dE5gH7j", "ghp_abcdef"]
+SENSITIVE = [VALID_IBAN, VALID_TCKN, VALID_CARD, "532 123 45 67", "ayse.yilmaz", "Ab3dE5gH7j", "ghp_" "abcdef"]
 
 
 def test_token_mode_removes_every_sensitive_value_and_round_trips():

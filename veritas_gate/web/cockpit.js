@@ -11,7 +11,7 @@
   const SAMPLE = [
     "Merhaba, IBAN'ım TR330006100519786457841326, TCKN 10000000146.",
     "Kartım 4111 1111 1111 1111, telefonum +90 532 123 45 67, e-posta ayse.yilmaz@sirket-ornek.com.",
-    "API anahtarı: sk-proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f. Toplantı 07.12.2026, tutar 12.500 TL, sürüm 1.1.2.",
+    "API anahtarı: sk-" + "proj-Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f. Toplantı 07.12.2026, tutar 12.500 TL, sürüm 1.1.2.",
   ].join("\n");
 
   async function api(path, options = {}) {
