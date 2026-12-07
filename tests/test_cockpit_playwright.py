@@ -1,6 +1,9 @@
 """The cockpit in a real Chromium at phone and desktop size. Screenshots are the proof files under artifacts/veritas_ui_proof/."""
 from __future__ import annotations
 
+import json
+import re
+import time
 from pathlib import Path
 
 import pytest
@@ -29,7 +32,7 @@ def _open(browser, proxy, size, **context_options):
 
     def watch(request) -> None:
         seen["requests"].append(request.url)
-        if not request.url.startswith((f"http://127.0.0.1:{proxy.port}", "data:", "about:")):
+        if not request.url.startswith((f"http://127.0.0.1:{proxy.port}", "data:", "about:", "blob:")):
             seen["external"].append(request.url)
 
     page.on("request", watch)
@@ -169,3 +172,90 @@ def test_source_has_no_innerhtml_no_cdn_no_inline_script():
         assert "http://" not in text and "https://" not in text and "//cdn" not in text, name
     html = (web / "index.html").read_text(encoding="utf-8")
     assert ("<script>" not in html and 'src="cockpit.js"' in html) or 'src="/cockpit.js"' in html
+
+
+@pytest.mark.parametrize("label", list(VIEWPORTS))
+def test_v2_latency_mcp_counters_and_report_download(browser, make_proxy, label, tmp_path):
+    proxy = make_proxy()
+    for _ in range(3):
+        assert proxy.request("POST", "/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": f"IBAN {SECRETS['iban']}"}]})[0] == 200
+    proxy.app.ledger.append(session_id="mcp1", provider="mcp_files__read__c2s", mode="BLOCK_ON_LEAK", counts={"IBAN": 1}, action="BLOCKED")
+    proxy.app.ledger.append(session_id="mcp1", provider="mcp_files__read__s2c", mode="BLOCK_ON_LEAK", counts={"IDPI": 3}, action="BLOCKED")
+    context, page, seen = _open(browser, proxy, VIEWPORTS[label], accept_downloads=True)
+    try:
+        expect(page.locator("#stat-mcp")).to_have_text("1", timeout=15000)
+        expect(page.locator("#stat-idpi")).to_have_text("3")
+        expect(page.locator("#lat-p50")).to_have_text(re.compile(r"^\d+\.\d$"))
+        expect(page.locator("#lat-p95")).to_have_text(re.compile(r"^\d+\.\d$"))
+        assert float(page.inner_text("#lat-p50")) <= float(page.inner_text("#lat-p95"))
+        with page.expect_download() as html_download:
+            page.click("#report-html")
+        saved = tmp_path / "report.html"
+        html_download.value.save_as(str(saved))
+        html_text = saved.read_text(encoding="utf-8")
+        assert html_download.value.suggested_filename == "veritas_gate_denetim_raporu.html"
+        assert "VERIFIED" in html_text and SECRETS["iban"] not in html_text and "http://" not in html_text and "<script" not in html_text
+        with page.expect_download() as json_download:
+            page.click("#report-json")
+        saved_json = tmp_path / "report.json"
+        json_download.value.save_as(str(saved_json))
+        report = json.loads(saved_json.read_text(encoding="utf-8"))
+        assert report["chain"]["verdict"] == "VERIFIED" and report["audit"]["totals"]["mcp_calls"] == 1 and report["audit"]["totals"]["idpi_blocked"] == 3
+        assert SECRETS["iban"] not in saved_json.read_text(encoding="utf-8")
+        expect(page.locator("#report-status")).to_contain_text("İndirildi")
+        status, headers, _ = proxy.request("GET", "/api/export-report?format=html")
+        assert status == 200 and "attachment" in headers["content-disposition"]
+        assert proxy.request("GET", "/api/export-report?format=pdf")[0] == 400
+        assert seen["console_errors"] == [] and seen["page_errors"] == [] and seen["external"] == [], seen
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("label", list(VIEWPORTS))
+def test_v2_connect_panel_opens_smoothly_copies_and_never_overflows(browser, make_proxy, label):
+    proxy = make_proxy()
+    context, page, seen = _open(browser, proxy, VIEWPORTS[label], permissions=["clipboard-read", "clipboard-write"])
+    try:
+        panel = page.locator("#connect-panel")
+        style = panel.evaluate("e => { const s = getComputedStyle(e); return [s.transitionProperty, s.transitionDuration, s.transitionTimingFunction, s.gridTemplateRows]; }")
+        assert style[0] == "grid-template-rows" and style[1] == "0.26s" and "cubic-bezier(0.22, 1, 0.36, 1)" in style[2]
+        assert panel.bounding_box()["height"] < 1 and panel.get_attribute("inert") is not None
+        assert page.get_attribute("#connect-toggle", "aria-expanded") == "false"
+        page.click("#connect-toggle")
+        expect(panel).to_have_attribute("data-open", "true")
+        deadline, height = time.monotonic() + 5, 0.0
+        while time.monotonic() < deadline and height < 150:
+            height = panel.bounding_box()["height"]
+            time.sleep(0.05)
+        assert height >= 150, height
+        port = proxy.port
+        assert f"ANTHROPIC_BASE_URL=http://127.0.0.1:{port}" in page.inner_text("#snippet-body")
+        page.click('.tab[data-target="cursor"]')
+        assert f"OPENAI_BASE_URL=http://127.0.0.1:{port}/v1" in page.inner_text("#snippet-body")
+        page.click('.tab[data-target="mcp"]')
+        assert '"mcp-wrap"' in page.inner_text("#snippet-body") and page.get_attribute('.tab[data-target="mcp"]', "aria-pressed") == "true"
+        page.click("#snippet-copy")
+        expect(page.locator("#copy-status")).to_have_text("Kopyalandı")
+        assert page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n") == page.inner_text("#snippet-body")
+        metrics = page.evaluate("({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})")
+        assert metrics["sw"] <= metrics["cw"], metrics
+        small = page.evaluate(
+            """() => [...document.querySelectorAll('button, a[href]')].filter(e => { const r = e.getBoundingClientRect();
+                 return r.height > 0 && (r.height < 43.5 || r.width < 43.5); }).map(e => (e.id || e.className) + ' ' + Math.round(e.getBoundingClientRect().height))"""
+        )
+        assert small == [], small
+        page.click("#connect-toggle")
+        expect(panel).to_have_attribute("data-open", "false")
+        assert seen["console_errors"] == [] and seen["external"] == [], seen
+        _shot(page, f"cockpit_{label}_connect")
+    finally:
+        context.close()
+
+
+def test_v2_reduced_motion_removes_the_panel_transition(browser, make_proxy):
+    proxy = make_proxy()
+    context, page, _ = _open(browser, proxy, VIEWPORTS["mobile-390x844"], reduced_motion="reduce")
+    try:
+        assert page.evaluate("getComputedStyle(document.getElementById('connect-panel')).transitionDuration") == "0s"
+    finally:
+        context.close()

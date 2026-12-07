@@ -161,8 +161,9 @@ def test_custom_patterns_and_describe_never_reveal_terms():
 
 @pytest.mark.parametrize("pattern", [r"(a+)+$", r"(a|aa)+", r"(.*)*x", r"(\w+\s?)*", r"(x+x+)+y", r"(a*)*", r"(\d+)(\1)", "a*", "x?", "a" * 201, r"a{1,100000}", "(", "[a-"])
 def test_dangerous_or_invalid_patterns_are_rejected_at_load(pattern):
-    with pytest.raises(PolicyError):
+    with pytest.raises(PolicyError) as refused:
         check_pattern(pattern)
+    assert str(refused.value)
 
 
 @pytest.mark.parametrize("pattern", [r"VG-\d{5}", r"(?:ABC|DEF)-\d{3}", r"\bPRJ[A-Z]{3}\b", r"[A-Z]{2}\d{6}", r"kod-\w{4,12}"])
