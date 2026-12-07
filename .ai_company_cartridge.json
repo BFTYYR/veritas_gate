@@ -1,0 +1,29 @@
+{
+  "name": "veritas_gate",
+  "stack": "python",
+  "test_cmd": [
+    "python",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider"
+  ],
+  "test_timeout_sec": 300,
+  "fast_test_cmd": [
+    "python",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "tests/test_tokenizer.py",
+    "tests/test_ledger_tamper.py"
+  ],
+  "fast_test_timeout_sec": 30,
+  "forbidden_paths": [
+    "secrets/**",
+    ".env*"
+  ],
+  "zero_external_cdn": true
+}

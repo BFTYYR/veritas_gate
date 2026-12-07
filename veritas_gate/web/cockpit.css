@@ -55,3 +55,5 @@ textarea { width: 100%; background: var(--panel); color: var(--text); border: 1p
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+.facts { margin: 12px 0 0; color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
