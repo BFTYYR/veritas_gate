@@ -88,25 +88,25 @@ def run_benchmark(requests: int = DEFAULT_REQUESTS, seed: int = 20261207) -> dic
     entities = 0
     mismatches = 0
     with tempfile.TemporaryDirectory(prefix="veritas_bench_") as scratch:
-        ledger = Ledger(Path(scratch) / "bench.db")
-        wall_start = time.perf_counter_ns()
-        for text in texts:
-            vault = SessionVault("token")
-            t0 = time.perf_counter_ns()
-            result = tokenize_text(text, vault)
-            t1 = time.perf_counter_ns()
-            restored = detokenize_text(result.text, vault)
-            t2 = time.perf_counter_ns()
-            ledger.append(session_id=vault.session_id, provider="openai", mode="REDACT_FORWARD", counts=result.counts, action="REDACTED")
-            t3 = time.perf_counter_ns()
-            tokenize_ns.append(t1 - t0)
-            restore_ns.append(t2 - t1)
-            ledger_ns.append(t3 - t2)
-            total_ns.append(t3 - t0)
-            entities += sum(result.counts.values())
-            mismatches += restored != text
-        wall_ns = time.perf_counter_ns() - wall_start
-        chain_ok = ledger.verify_chain().ok
+        with Ledger(Path(scratch) / "bench.db") as ledger:
+            wall_start = time.perf_counter_ns()
+            for text in texts:
+                vault = SessionVault("token")
+                t0 = time.perf_counter_ns()
+                result = tokenize_text(text, vault)
+                t1 = time.perf_counter_ns()
+                restored = detokenize_text(result.text, vault)
+                t2 = time.perf_counter_ns()
+                ledger.append(session_id=vault.session_id, provider="openai", mode="REDACT_FORWARD", counts=result.counts, action="REDACTED")
+                t3 = time.perf_counter_ns()
+                tokenize_ns.append(t1 - t0)
+                restore_ns.append(t2 - t1)
+                ledger_ns.append(t3 - t2)
+                total_ns.append(t3 - t0)
+                entities += sum(result.counts.values())
+                mismatches += restored != text
+            wall_ns = time.perf_counter_ns() - wall_start
+            chain_ok = ledger.verify_chain().ok
     return {
         "tool": f"veritas-gate {__version__}",
         "requests": requests,

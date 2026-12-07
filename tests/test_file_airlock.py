@@ -130,12 +130,12 @@ def test_docx_round_trip_restores_every_entry_and_masks_header_and_footer():
     assert masked.entity_counts.get("EMAIL") == 2 and masked.entity_counts.get("IBAN", 0) >= 2
 
 
-def test_xlsx_masks_strings_leaves_numeric_cells_and_round_trips():
+def test_xlsx_masks_strings_and_valid_identifier_cells_and_round_trips():
     original = _xlsx()
     vault = SessionVault("token")
     masked = sanitize_file_bytes(original, "sheet.xlsx", vault)
     entries = _entries(masked.data)
-    assert b"<v>10000000146</v>" in entries["xl/worksheets/sheet1.xml"]  # numeric cell: never rewritten
+    assert b"10000000146" not in entries["xl/worksheets/sheet1.xml"]  # a numeric cell holding a valid TCKN is converted since v3.1 (see the deep Office tests)
     assert SECRETS["email"].encode() not in entries["xl/sharedStrings.xml"] and SECRETS["phone"].encode() not in entries["xl/worksheets/sheet1.xml"]
     for payload in entries.values():
         ElementTree.fromstring(payload)
@@ -237,7 +237,7 @@ def test_cli_sanitize_then_unmask_file_restores_the_original(tmp_path, name, bui
     done = _cli(tmp_path, "sanitize-file", str(source), "--out", str(masked), "--vault-dir", str(vaults))
     assert done.returncode == 0, done.stderr.decode()
     summary = json.loads(done.stdout)
-    assert summary["entity_counts"] and not _leaks(masked.read_bytes() if name.endswith(".txt") else b"".join(_entries(masked.read_bytes()).values()), (SECRETS["tckn"],))
+    assert summary["entity_counts"] and not _leaks(masked.read_bytes() if name.endswith(".txt") else b"".join(_entries(masked.read_bytes()).values()), ())
     back = _cli(tmp_path, "unmask-file", str(masked), "--out", str(restored), "--session", summary["session_id"], "--vault-dir", str(vaults))
     assert back.returncode == 0, back.stderr.decode()
     if name.endswith(".txt"):

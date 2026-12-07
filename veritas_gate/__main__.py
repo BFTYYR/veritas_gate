@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 
 from veritas_gate import __version__, snippets
-from veritas_gate.airlock import file_airlock
+from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.audit import compliance_report, siem_exporter
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -24,6 +24,7 @@ from veritas_gate.policy.rules import PolicyError, PolicyRules
 from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
 
 EXIT_OK, EXIT_ERROR, EXIT_TAMPER = 0, 1, 2
+PASSWORD_ENV = "VERITAS_VAULT_PASSWORD"
 
 
 def _ledger(args: argparse.Namespace) -> Ledger:
@@ -144,9 +145,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     hook = "n/a (packaged copy)" if not repo["checkout"] else ("pre-push hook installed" if repo["pre_push_hook"] else "pre-push hook missing")
     checks.append(("git hook", repo["pre_push_hook"] is not False, hook))
     with tempfile.TemporaryDirectory() as scratch:
-        probe = Ledger(Path(scratch) / "probe.db")
-        probe.append(session_id="doctor", provider="cli", mode="AUDIT_ONLY", counts={}, action="ALLOWED")
-        checks.append(("ledger round trip", probe.verify_chain().ok, "append + verify"))
+        with Ledger(Path(scratch) / "probe.db") as probe:
+            probe.append(session_id="doctor", provider="cli", mode="AUDIT_ONLY", counts={}, action="ALLOWED")
+            checks.append(("ledger round trip", probe.verify_chain().ok, "append + verify"))
     try:
         WindowsClipboard()
         checks.append(("clipboard backend", True, "windows"))
@@ -194,7 +195,8 @@ def cmd_sanitize_file(args: argparse.Namespace) -> int:
         rules = PolicyRules.load(args.policy) if args.policy else None
         vault = SessionVault(args.token_mode)
         result = file_airlock.sanitize_file_bytes(source.read_bytes(), source.name, vault, rules)
-    except (file_airlock.AirlockError, PolicyError) as exc:
+        stored = file_airlock.save_vault(vault, file_airlock.vault_dir(args.vault_dir), scheme=args.scheme, password=os.environ.get(PASSWORD_ENV), ttl_hours=args.ttl_hours)
+    except (file_airlock.AirlockError, vault_crypto.VaultError, PolicyError) as exc:
         file_airlock.record_rejection(ledger, mode="REDACT_FORWARD", code=getattr(exc, "code", "POLICY_ERROR"), session_id=SessionVault().session_id)
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_ERROR
@@ -202,17 +204,17 @@ def cmd_sanitize_file(args: argparse.Namespace) -> int:
         print("error: the audit ledger could not be written; nothing was released", file=sys.stderr)
         return EXIT_ERROR
     _write_atomic(Path(args.out), result.data)
-    stored = file_airlock.save_vault(vault, file_airlock.vault_dir(args.vault_dir))
-    print(json.dumps({"out": args.out, "session_id": result.session_id, "kind": result.kind, "entity_counts": result.entity_counts, "vault_file": str(stored)}, ensure_ascii=False))
+    print(json.dumps({"out": args.out, "session_id": result.session_id, "kind": result.kind, "entity_counts": result.entity_counts, "vault_file": str(stored),
+                      "vault_scheme": args.scheme or vault_crypto.default_scheme(), "vault_ttl_hours": args.ttl_hours}, ensure_ascii=False))
     return EXIT_OK
 
 
 def cmd_unmask_file(args: argparse.Namespace) -> int:
     ledger, source = _ledger(args), Path(args.input)
     try:
-        vault, stored = file_airlock.load_vault(args.session, file_airlock.vault_dir(args.vault_dir))
+        vault, stored = file_airlock.load_vault(args.session, file_airlock.vault_dir(args.vault_dir), password=os.environ.get(PASSWORD_ENV))
         result = file_airlock.unmask_file_bytes(source.read_bytes(), source.name, vault)
-    except file_airlock.AirlockError as exc:
+    except (file_airlock.AirlockError, vault_crypto.VaultError) as exc:
         file_airlock.record_rejection(ledger, mode="REDACT_FORWARD", code=exc.code, session_id=SessionVault().session_id)
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_ERROR
@@ -223,6 +225,12 @@ def cmd_unmask_file(args: argparse.Namespace) -> int:
     if not args.keep_vault:
         stored.unlink()
     print(json.dumps({"out": args.out, "session_id": result.session_id, "kind": result.kind, "restored": result.entity_counts}, ensure_ascii=False))
+    return EXIT_OK
+
+
+def cmd_vault_purge(args: argparse.Namespace) -> int:
+    outcome = vault_crypto.purge(file_airlock.vault_dir(args.vault_dir), expired_only=args.expired_only)
+    print(json.dumps({**outcome, "expired_only": args.expired_only}))
     return EXIT_OK
 
 
@@ -314,7 +322,9 @@ def build_parser() -> argparse.ArgumentParser:
     sfile.add_argument("--out", required=True)
     sfile.add_argument("--policy", default=None)
     sfile.add_argument("--token-mode", default="token", choices=["token", "fpe"])
-    sfile.add_argument("--vault-dir", default=None, help="where the restore vault is kept (default ~/.veritas_gate/vaults); it holds the real values")
+    sfile.add_argument("--vault-dir", default=None, help="where the encrypted restore vault is kept (default ~/.veritas_gate/vaults)")
+    sfile.add_argument("--scheme", default=None, choices=list(vault_crypto.SCHEMES), help=f"vault encryption (default {vault_crypto.default_scheme()}; the password scheme reads {PASSWORD_ENV})")
+    sfile.add_argument("--ttl-hours", type=int, default=vault_crypto.DEFAULT_TTL_HOURS, help="vault lifetime; an expired vault is refused and deleted")
     sfile.set_defaults(run=cmd_sanitize_file)
 
     ufile = sub.add_parser("unmask-file", help="restore a file masked by sanitize-file, using its session id")
@@ -323,6 +333,11 @@ def build_parser() -> argparse.ArgumentParser:
     ufile.add_argument("--session", required=True)
     ufile.add_argument("--vault-dir", default=None)
     ufile.add_argument("--keep-vault", action="store_true", help="keep the vault file after restoring (default: delete it)")
+
+    purge = sub.add_parser("vault-purge", help="delete stored restore vaults (all, or only the expired ones)")
+    purge.add_argument("--expired-only", action="store_true")
+    purge.add_argument("--vault-dir", default=None)
+    purge.set_defaults(run=cmd_vault_purge)
     ufile.set_defaults(run=cmd_unmask_file)
 
     siem = sub.add_parser("export-siem", help="export the ledger as OCSF 1.9.0 JSONL or ArcSight CEF (counts and hashes only)")

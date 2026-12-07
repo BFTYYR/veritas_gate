@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+import threading
+import weakref
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,18 +66,48 @@ def default_path() -> Path:
 
 
 class Ledger:
+    """One long-lived WAL connection per Ledger, guarded by a lock.
+
+    synchronous=NORMAL is the documented pairing for WAL: a commit is durable against a process crash and only the very last
+    transactions can be lost on a power cut; the hash chain still shows any gap. Other readers (another Ledger on the same
+    file, `sqlite3` tools) see every committed row immediately.
+    """
+
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path else default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(_SCHEMA)
-            conn.commit()
+        self._lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = self._open()
+        self._finalizer = weakref.finalize(self, self._conn.close)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+    def _open(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), timeout=5, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute(_SCHEMA)
         return conn
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise ValueError("the ledger is closed")
+        return self._conn
+
+    def close(self) -> None:
+        """Close the connection (idempotent). Using the ledger afterwards raises ValueError."""
+        with self._lock:
+            if self._conn is not None:
+                self._finalizer.detach()
+                self._conn.close()
+                self._conn = None
+
+    def __enter__(self) -> Ledger:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
     def append(self, *, session_id: str, provider: str, mode: str, counts: dict[str, int], action: str) -> int:
         """Add one entry and return its sequence number. Only known kinds/modes/actions with integer counts are accepted."""
@@ -88,7 +119,8 @@ class Ledger:
             raise ValueError("provider/session_id must be plain identifiers")
         counts_json = json.dumps(dict(sorted(counts.items())), separators=(",", ":"))
         ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        with closing(self._connect()) as conn:
+        with self._lock:
+            conn = self._connection()
             conn.execute("BEGIN IMMEDIATE")
             try:
                 row = conn.execute("SELECT seq, entry_hash FROM ledger ORDER BY seq DESC LIMIT 1").fetchone()
@@ -106,9 +138,8 @@ class Ledger:
         return seq
 
     def rows(self) -> list[dict]:
-        with closing(self._connect()) as conn:
-            conn.row_factory = sqlite3.Row
-            return [dict(r) for r in conn.execute("SELECT * FROM ledger ORDER BY seq")]
+        with self._lock:
+            return [dict(r) for r in self._connection().execute("SELECT * FROM ledger ORDER BY seq")]
 
     def verify_chain(self, expected_head: str | None = None) -> ChainResult:
         prev, count, last_seq = GENESIS, 0, 0
