@@ -70,7 +70,18 @@ python -m veritas_gate unmask-file answer.docx --out answer.restored.docx --sess
 
 HTTP: `POST /api/sanitize-file` with `{"filename": "a.xlsx", "content_base64": "...", "session_id": optional}` returns the masked file as base64, `entity_counts` and a `session_id`; `POST /api/unmask-file` restores it (the vault lives in proxy memory). Only text inside strings and text nodes is replaced, so JSON, CSV, XML and OOXML stay valid. Caps: 5 MB input, 10 MB unzipped, 200 zip entries; `../` or absolute zip paths, and any `DOCTYPE`/`ENTITY` (XXE) are rejected with a stable code (`ZIP_BOMB_REJECTED`, `PATH_TRAVERSAL_REJECTED`, `XXE_REJECTED`). Every operation is one ledger row (kind and counts, never a value or a file name).
 
-The CLI keeps the restore vault in `~/.veritas_gate/vaults/<session>.json` (override with `--vault-dir`). That file holds the real values: it is deleted by `unmask-file` unless you pass `--keep-vault`.
+Word values that Word split over several runs (`<w:r>`) are found on the whole paragraph text and masked into the first affected run; the formatting and the other runs stay as they were. Excel cells that hold a number are rewritten only when the number is a valid TCKN, a Luhn-valid card number or a Turkish mobile number (they become inline strings holding a token; `unmask-file` turns them back into numeric cells). Prices, quantities and years are never touched.
+
+### Encrypted restore vault
+
+The CLI keeps the restore vault in `~/.veritas_gate/vaults/<session>.json` (override with `--vault-dir`). The file never holds a real value in plain text: it contains only `scheme`, `session_id`, `created_at`, `expires_at`, `ciphertext_b64` and `mac_hex`.
+
+| `--scheme` | Key | Notes |
+| --- | --- | --- |
+| `win-dpapi-v1` (default on Windows) | Windows DPAPI, bound to your Windows user | The vault metadata is the DPAPI entropy, so a changed session id or date fails to decrypt. |
+| `pbkdf2-hmac-v1` | Password in the environment variable `VERITAS_VAULT_PASSWORD` | PBKDF2-HMAC-SHA256, 200 000 rounds, random 16-byte salt and nonce, SHA-256 counter-mode stream, Encrypt-then-MAC checked with `hmac.compare_digest`. |
+
+`--ttl-hours N` sets the lifetime (default 24). An expired vault is refused with `VAULT_EXPIRED` and deleted; any modification, a wrong password or another Windows user gives `VAULT_TAMPERED`. `unmask-file` deletes the vault unless you pass `--keep-vault`. `python -m veritas_gate vault-purge` removes every vault file, `--expired-only` only the expired ones.
 
 ## SIEM export, doctor, bundle, benchmark
 
@@ -99,7 +110,7 @@ hash and a KVKK / GDPR / ISO-42001 mapping table. The mapping is informational, 
 
 - Removal of the newest ledger rows cannot be seen from the chain alone. Keep `head_hash` elsewhere and pass it back with `--anchor`.
 - Detection is pattern plus checksum based. A secret in a shape no detector or policy rule knows is not caught.
-- File airlock: a secret split across two Word runs is not recognised; numeric Excel cells are never rewritten (a TCKN stored as a number stays); text files must be UTF-8; JSON is restored value by value, so only files written in the usual `json.dumps` style come back byte-identical.
+- File airlock: text files must be UTF-8; a number in an Excel cell is masked only if it is a valid TCKN, card number or mobile number (any other number is kept); JSON is restored value by value, so only files written in the usual `json.dumps` style come back byte-identical.
 - The beacon guard is a heuristic on query/path shape: it will not catch exfiltration that hides in a short, ordinary-looking URL.
 - Injection detection is a pattern list: it catches the common phrasings, not every possible attack.
 - The upstream provider still sees the structure of your text; only the sensitive values are replaced.
