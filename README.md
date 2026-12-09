@@ -103,6 +103,32 @@ python -m veritas_gate setup-env --revert                     # restores the bac
   build time; the page prints on one sheet; no script, no CDN).
 - Watchdog limit: it polls (default 400 ms), so a paste within that window can still carry the raw text. For a hard guarantee use the proxy.
 
+## v3.3: passive Shadow-AI audit, A4 risk report, format-preserving tokens
+
+```powershell
+python -m veritas_gate serve --mode audit-only                       # nobody is blocked; counts go to ~/.veritas_gate/audit_ledger.db (--audit-db to move it)
+python -m veritas_gate audit-report --out shadow_ai_risk_report.html  # last 7 days (--days N, --db PATH); prints the SHA-256 seal as JSON
+python -m veritas_gate serve --redaction-mode fpe                    # fake values with the real shape instead of «VG:...» tokens (mask is the default)
+python -m veritas_gate serve --mode enforce                          # BLOCK_ON_LEAK: a high-risk secret or identifier stops the request
+```
+
+- `--mode audit-only` is the existing `AUDIT_ONLY` policy plus a second, separate database. Every request is forwarded untouched and the
+  body is only queued; one writer thread scans it and stores, per entity type and value: UTC time, app name (`X-Veritas-Agent`, else the
+  `User-Agent` product), target host, entity type, count, an 8-hex fingerprint and a severity. The fingerprint is an HMAC under a random
+  salt that stays in RAM, so it separates "the same IBAN twice" inside one run but can never be searched for or reversed. No raw value is
+  written, which the tests check byte for byte on the database and its WAL. A full queue drops the observation instead of slowing the request.
+- `audit-report` renders an A4 HTML page from that database: summary, data-class table, per-app risk matrix, KVKK / GDPR family counts, a
+  three-step migration plan (audit-only, fpe, enforce) and a SHA-256 seal of the summary it was built from. No script, no CDN, no inline
+  style. The exposure score is an integer 0–100 (weights critical 10, high 6, medium 3, low 1; `100 * w / (w + 150)`). The KVKK / GDPR
+  breakdown counts data families; it is not a legal classification. The cockpit card "Pasif Denetim & FPE Durumu" shows the same counts.
+- `fpe` mode (`veritas_gate/engine/fpe_bridge.py`, standard library only): a keyed Feistel permutation (HMAC-SHA256 rounds) per session.
+  TR IBAN and TCKN come back as valid-checksum values of the same shape, e-mail as `anon_<12 hex>@redacted.local`, phone keeps layout and
+  its first two digits. The same value always gets the same fake value within a session, the real value is restored in memory, and the
+  mapping is gone when the session ends. Cards, API keys, JWTs, PEM blocks and non-TR IBANs keep the earlier random same-shape value.
+  Amounts and structured reference codes are supported by `FpeSession.protect("AMOUNT" | "REF", value)`; the detectors do not look for
+  them on their own, because a bare number or code is not recognisable as sensitive without a custom policy rule.
+- "Corporate contract / source code" classes appear in the report only through `CUSTOM` rules in `veritas_policy.json`; there is no built-in detector.
+
 ## SIEM export, doctor, bundle, benchmark
 
 ```powershell
