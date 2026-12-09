@@ -140,6 +140,42 @@
   $("report-html").addEventListener("click", () => download("html"));
   $("report-json").addEventListener("click", () => download("json"));
 
+  async function refreshAudit() {
+    try {
+      const result = await api("/api/audit-status");
+      if (result.status !== 200) return;
+      const body = result.body;
+      const audit = body.audit;
+      $("audit-state").textContent = body.audit_enabled ? (body.audit_only ? "aktif (engellemez)" : "beklemede") : "kapalı";
+      $("audit-redaction").textContent = body.redaction_mode;
+      $("audit-leaks").textContent = String(audit ? audit.leaks : 0);
+      $("audit-score").textContent = String(audit ? audit.score : 0);
+      $("audit-note").textContent = audit
+        ? "Son 7 gün: " + audit.events + " kayıt, " + audit.distinct_values + " farklı değer · skor: " + audit.score_label
+        : "Denetim kapalı: serve --mode audit-only ile başlatın.";
+    } catch (error) {
+      $("audit-note").textContent = "Denetim durumu alınamadı";
+    }
+  }
+  $("audit-report").addEventListener("click", async () => {
+    const note = $("audit-note");
+    note.textContent = "Rapor hazırlanıyor…";
+    try {
+      const response = await fetch("/api/shadow-report", { headers: token ? { "X-VeritasGate-Token": token } : {}, cache: "no-store" });
+      if (response.status !== 200) { note.textContent = response.status === 404 ? "Önce --mode audit-only ile denetimi başlatın." : "Rapor alınamadı (" + response.status + ")"; return; }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = "shadow_ai_risk_raporu.html";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+      note.textContent = "İndirildi: " + link.download;
+    } catch (error) {
+      note.textContent = "Rapor alınamadı: sunucuya ulaşılamıyor";
+    }
+  });
+
   let snippets = null;
   let current = "claude-code";
   function showSnippet(target) {
@@ -278,5 +314,7 @@
   }
 
   refresh();
+  refreshAudit();
   setInterval(refresh, 4000);
+  setInterval(refreshAudit, 4000);
 })();

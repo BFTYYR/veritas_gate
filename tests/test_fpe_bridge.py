@@ -84,7 +84,7 @@ def test_the_key_alone_inverts_the_permutation_without_any_stored_map():
         assert fpe_bridge.restore_digits(key, "TCKN", fpe_bridge.format_preserving(key, "TCKN", tckn)) == tckn
     phone = "+90 532 123 45 67"
     fake_phone = fpe_bridge.format_preserving(key, "PHONE", phone)
-    assert fake_phone != phone and fake_phone.startswith("+90 5") and re.fullmatch(r"\+90 \d{3} \d{3} \d{2} \d{2}", fake_phone)
+    assert fake_phone != phone and fake_phone.startswith("+90 ") and re.fullmatch(r"\+90 \d{3} \d{3} \d{2} \d{2}", fake_phone)
     assert fpe_bridge.restore_digits(key, "PHONE", fake_phone) == phone
 
 

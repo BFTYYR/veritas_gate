@@ -27,7 +27,8 @@ from urllib.parse import parse_qs, urlsplit
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
 from veritas_gate.airlock.clipboard_watchdog import WATCH_MODES, ClipboardPort, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import compliance_report, siem_exporter
+from veritas_gate.audit import compliance_report, shadow_report, siem_exporter
+from veritas_gate.audit.audit_mode import AuditSink
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.engine import exfil_guard
@@ -68,6 +69,7 @@ class ProxyConfig:
     upstream_timeout: float = 120.0
     fail_closed: bool = True  # a screening or ledger failure stops the request (503) instead of letting it through
     policy: PolicyRules | None = None
+    audit_sink: AuditSink | None = None  # passive audit: in AUDIT_ONLY every request body is queued here (counts + fingerprints, never a raw value)
 
 
 def _is_blocked_address(address: str) -> bool:
@@ -375,6 +377,17 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 else:
                     data, kind = compliance_report.render_json(report).encode("utf-8"), "application/json; charset=utf-8"
                 self._reply(200, data, kind, {"Content-Disposition": f'attachment; filename="veritas_gate_audit_report.{fmt}"'})
+            elif path == "/api/audit-status":
+                sink = config.audit_sink
+                self._reply(200, _json_bytes({"audit_only": app.mode == "AUDIT_ONLY", "audit_enabled": sink is not None, "redaction_mode": "fpe" if config.token_mode == "fpe" else "mask",
+                                              "audit": sink.status() if sink is not None else None}))
+            elif path == "/api/shadow-report":
+                if config.audit_sink is None:
+                    self._error(404, "audit_disabled", "start the proxy with --mode audit-only to collect the audit ledger")
+                    return
+                config.audit_sink.flush()
+                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7))
+                self._reply(200, page.encode("utf-8"), "text/html; charset=utf-8", {"Content-Disposition": 'attachment; filename="shadow_ai_risk_report.html"'})
             elif path == "/api/export-siem":
                 fmt = (parse_qs(urlsplit(self.path).query).get("format") or ["ocsf"])[0]
                 if fmt not in ("ocsf", "cef"):
@@ -511,6 +524,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._error(503, "veritas_gate_unavailable", "screening failed; the request was not forwarded (fail_closed)")
                     return
                 outgoing, counts, action, blocked = body, {}, "ALLOWED", False
+            if config.audit_sink is not None and mode == "AUDIT_ONLY":
+                config.audit_sink.observe(body, self.headers.get(AGENT_HEADER) or self.headers.get("User-Agent"), urlsplit(config.upstreams[provider]).hostname)
             inline_ms = (time.perf_counter() - started) * 1000
             if blocked:
                 self._log(vault, provider, mode, counts, "BLOCKED")

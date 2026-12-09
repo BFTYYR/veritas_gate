@@ -55,6 +55,16 @@
       <p id="watch-note" class="note" role="status">Nöbetçi kapalı.</p>
     </section>
 
+    <section aria-labelledby="h-audit">
+      <h2 id="h-audit">Pasif Denetim &amp; FPE Durumu</h2>
+      <p class="note">Pasif denetim kimseyi engellemez; hangi uygulamanın hangi veri sınıfını kaç kez dışarı göndermek istediğini ham değer saklamadan sayar.</p>
+      <p class="facts">Denetim: <b id="audit-state">kapalı</b> · Maskeleme: <b id="audit-redaction">mask</b> · Kayıtlı sızıntı <b id="audit-leaks">0</b> · Skor <b id="audit-score">0</b>/100</p>
+      <div class="actions">
+        <button type="button" id="audit-report" class="btn primary">7 Günlük Risk Raporu İndir (A4)</button>
+      </div>
+      <p id="audit-note" class="note" role="status">Denetim kapalı: serve --mode audit-only ile başlatın.</p>
+    </section>
+
     <section aria-labelledby="h-lab">
       <h2 id="h-lab">Önce / Sonra deney kutusu</h2>
       <label class="field" for="lab-input">Gönderilecek metin</label>
