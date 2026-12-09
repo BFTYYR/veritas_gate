@@ -44,6 +44,17 @@
       <p id="mode-note" class="note" role="status"></p>
     </section>
 
+    <section aria-labelledby="h-watch">
+      <h2 id="h-watch">Aktif Pano Nöbetçisi</h2>
+      <div class="modes" role="group" aria-label="Pano nöbetçisi modu">
+        <button type="button" class="wmode" data-watch="off" aria-pressed="true"><strong>Kapalı</strong><span>Pano izlenmez</span></button>
+        <button type="button" class="wmode" data-watch="AUDIT_ONLY" aria-pressed="false"><strong>Denetim</strong><span>Tespit eder, deftere yazar, panoya dokunmaz</span></button>
+        <button type="button" class="wmode" data-watch="AUTO_MASK" aria-pressed="false"><strong>Otomatik Maske</strong><span>Kopyaladığın an jetona çevirir, kasaya şifreler</span></button>
+      </div>
+      <p class="facts">Yakalanan pano olayı <b id="watch-count">0</b></p>
+      <p id="watch-note" class="note" role="status">Nöbetçi kapalı.</p>
+    </section>
+
     <section aria-labelledby="h-lab">
       <h2 id="h-lab">Önce / Sonra deney kutusu</h2>
       <label class="field" for="lab-input">Gönderilecek metin</label>

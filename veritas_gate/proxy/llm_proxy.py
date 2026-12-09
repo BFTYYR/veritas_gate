@@ -17,6 +17,7 @@ import ssl
 import threading
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
+from veritas_gate.airlock.clipboard_watchdog import WATCH_MODES, ClipboardPort, ClipboardWatchdog, WindowsClipboardPort
 from veritas_gate.audit import compliance_report, siem_exporter
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -169,6 +171,9 @@ class ProxyApp:
         self._vaults: OrderedDict[str, SessionVault] = OrderedDict()
         self.quotas = QuotaTracker()
         self.started = time.monotonic()
+        self.watch_port_factory: Callable[[], ClipboardPort] = WindowsClipboardPort  # tests inject an in-memory clipboard
+        self.watch_vault_dir: Path | None = None
+        self.watchdog: ClipboardWatchdog | None = None
         for provider, url in config.upstreams.items():
             if provider not in DEFAULT_UPSTREAMS:
                 raise ValueError(f"unknown provider {provider}")
@@ -196,6 +201,27 @@ class ProxyApp:
             raise ValueError(f"mode must be one of {MODES}")
         with self._lock:
             self._mode = mode
+
+    def watch_status(self) -> dict:
+        if self.watchdog is None:
+            return {"enabled": False, "mode": "AUTO_MASK", "events_total": 0, "events_kept": 0, "recent": [], "session_id": None, "last_error": None}
+        return self.watchdog.status()
+
+    def watch_toggle(self, mode: str, enabled: bool) -> dict:
+        """Start, retune or stop the clipboard watchdog. Raises ValueError for an unknown mode, OSError when no clipboard is available."""
+        if mode not in WATCH_MODES:
+            raise ValueError(f"mode must be one of {list(WATCH_MODES)}")
+        with self._lock:
+            if enabled and self.watchdog is None:
+                self.watchdog = ClipboardWatchdog(self.watch_port_factory(), mode=mode, ledger=self.ledger, vault_dir=self.watch_vault_dir)
+            watchdog = self.watchdog
+        if watchdog is not None:
+            watchdog.set_mode(mode)
+            if enabled:
+                watchdog.start()
+            else:
+                watchdog.stop()
+        return self.watch_status()
 
     def _audit_totals(self, entries: int) -> dict:
         with self._lock:
@@ -356,6 +382,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 else:
                     text, content_type = siem_exporter.export(app.ledger, fmt, __version__)
                     self._reply(200, text.encode("utf-8"), content_type, {"Content-Disposition": f'attachment; filename="veritas_gate_{fmt}.{"jsonl" if fmt == "ocsf" else "cef"}"'})
+            elif path == "/api/clipboard-watch/status":
+                self._reply(200, _json_bytes(app.watch_status()))
             elif path == "/api/snippets":
                 self._reply(200, _json_bytes({"targets": snippets.render_all(host="127.0.0.1", port=self.server.server_address[1]), "labels": snippets.LABELS}))
             else:
@@ -374,6 +402,15 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._reply(200, _json_bytes({"mode": app.mode}))
                 elif body is not None:
                     self._error(400, "invalid_mode", f"mode must be one of {list(MODES)}")
+            elif path == "/api/clipboard-watch/toggle":
+                body = self._read_json()
+                if isinstance(body, dict) and isinstance(body.get("enabled"), bool) and body.get("mode") in WATCH_MODES:
+                    try:
+                        self._reply(200, _json_bytes(app.watch_toggle(body["mode"], body["enabled"])))
+                    except OSError as exc:
+                        self._error(503, "clipboard_unavailable", str(exc))
+                elif body is not None:
+                    self._error(400, "invalid_body", f'expected {{"mode": one of {list(WATCH_MODES)}, "enabled": true|false}}')
             elif path in ("/api/sanitize-file", "/api/unmask-file"):
                 self._file_airlock(unmask=path.endswith("unmask-file"))
             elif path == "/api/test-sanitize":
@@ -580,4 +617,6 @@ def serve(config: ProxyConfig) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if app.watchdog is not None:
+            app.watchdog.stop()
         server.server_close()

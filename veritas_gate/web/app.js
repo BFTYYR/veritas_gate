@@ -48,6 +48,7 @@
       $("lat-p50").textContent = lat.p50 == null ? "–" : lat.p50.toFixed(1);
       $("lat-p95").textContent = lat.p95 == null ? "–" : lat.p95.toFixed(1);
       showMode(stats.mode);
+      await refreshWatch();
       await refreshPolicy();  // after the mode is shown: the policy summary must never delay the primary state
     } catch (error) {
       setHealth("down", "Bağlantı yok");
@@ -63,6 +64,31 @@
     button.addEventListener("click", async () => {
       const result = await api("/api/policy", { method: "POST", body: JSON.stringify({ mode: button.dataset.mode }) });
       if (result.status === 200) showMode(result.body.mode);
+    });
+  }
+
+  // ---- active clipboard watchdog ---------------------------------------------------------------------------------
+  const WATCH_NOTE = {
+    off: "Nöbetçi kapalı.",
+    AUDIT_ONLY: "Denetim: hassas veri bulununca yalnız sayılar deftere yazılır; pano değişmez.",
+    AUTO_MASK: "Otomatik Maske: hassas veri kopyalanınca pano jetonlu metinle değişir; gerçek değerler şifreli kasaya yazılır.",
+  };
+  function showWatch(status) {
+    const active = status.enabled ? status.mode : "off";
+    for (const button of document.querySelectorAll(".wmode")) button.setAttribute("aria-pressed", String(button.dataset.watch === active));
+    $("watch-count").textContent = String(status.events_total);
+    $("watch-note").textContent = WATCH_NOTE[active] || "";
+  }
+  async function refreshWatch() {
+    const result = await api("/api/clipboard-watch/status");
+    if (result.status === 200) showWatch(result.body);
+  }
+  for (const button of document.querySelectorAll(".wmode")) {
+    button.addEventListener("click", async () => {
+      const off = button.dataset.watch === "off";
+      const result = await api("/api/clipboard-watch/toggle", { method: "POST", body: JSON.stringify({ mode: off ? "AUDIT_ONLY" : button.dataset.watch, enabled: !off }) });
+      if (result.status === 200) showWatch(result.body);
+      else $("watch-note").textContent = "Pano nöbetçisi başlatılamadı (" + result.status + ")";
     });
   }
 

@@ -1,4 +1,4 @@
-"""VERITAS-GATE command line: serve | sanitize | clipboard | verify-chain | doctor | export-report | config-snippets | mcp-wrap."""
+"""VERITAS-GATE command line: serve | sanitize | clipboard | clipboard-watch | setup-env | verify-chain | doctor | export-report | config-snippets | mcp-wrap."""
 from __future__ import annotations
 
 import argparse
@@ -12,9 +12,10 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from veritas_gate import __version__, snippets
+from veritas_gate import __version__, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
+from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
 from veritas_gate.audit import compliance_report, siem_exporter
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
@@ -86,6 +87,55 @@ def cmd_clipboard(args: argparse.Namespace) -> int:
             time.sleep(args.interval)
     except KeyboardInterrupt:
         pass
+    return EXIT_OK
+
+
+WATCH_CHOICES = {"auto-mask": AUTO_MASK, "audit": AUDIT_ONLY, "alert": ALERT_ONLY}
+
+
+def _clipboard_port() -> WindowsClipboardPort:
+    return WindowsClipboardPort()
+
+
+def _env_backend() -> setup_env.EnvBackend:
+    return setup_env.WindowsUserEnv()
+
+
+def cmd_clipboard_watch(args: argparse.Namespace) -> int:
+    try:
+        port = _clipboard_port()
+    except OSError as exc:
+        print(f"clipboard unavailable: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    watchdog = ClipboardWatchdog(port, mode=WATCH_CHOICES[args.mode], ledger=_ledger(args), interval_ms=args.interval_ms,
+                                 vault_dir=Path(args.vault_dir) if args.vault_dir else None, vault_password=os.environ.get(PASSWORD_ENV))
+    if args.once:
+        event = watchdog.poll_once()
+        print(json.dumps({"event": event.as_dict() if event else None, "mode": watchdog.mode}, ensure_ascii=False))
+        return EXIT_OK
+    print(f"clipboard watchdog on ({watchdog.mode}, every {args.interval_ms} ms); Ctrl+C to stop", file=sys.stderr)
+    watchdog.run_for(args.seconds)
+    print(json.dumps({"mode": watchdog.mode, "events_total": watchdog.status()["events_total"]}), file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_setup_env(args: argparse.Namespace) -> int:
+    backup = Path(args.backup_path) if args.backup_path else setup_env.default_backup_path()
+    action = "revert" if args.revert else "apply"
+    try:
+        backend = _env_backend()
+        if args.apply or args.revert:
+            result = setup_env.revert(backend, backup) if args.revert else setup_env.apply(backend, backup)
+        else:
+            result = setup_env.plan(backend, backup, "apply")
+    except (setup_env.SetupError, OSError) as exc:
+        print(f"setup-env refused: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    dry_run = not (args.apply or args.revert)
+    if args.json:
+        print(json.dumps({**result, "action": action if not dry_run else "apply", "dry_run": dry_run}, ensure_ascii=False, indent=2))
+    else:
+        print(setup_env.render_text(result, dry_run=dry_run))
     return EXIT_OK
 
 
@@ -301,6 +351,22 @@ def build_parser() -> argparse.ArgumentParser:
     clip.add_argument("--seconds", type=float, default=0.0, help="stop watching after this many seconds (0 = until Ctrl+C)")
     clip.add_argument("--token-mode", default="token", choices=["token", "fpe"])
     clip.set_defaults(run=cmd_clipboard)
+
+    watch = sub.add_parser("clipboard-watch", help="active clipboard watchdog: detect (and optionally mask) sensitive text the moment it is copied")
+    watch.add_argument("--mode", default="auto-mask", choices=list(WATCH_CHOICES))
+    watch.add_argument("--interval-ms", type=int, default=400)
+    watch.add_argument("--once", action="store_true", help="poll one time and exit")
+    watch.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (0 = until Ctrl+C)")
+    watch.add_argument("--vault-dir", default=None, help="where the encrypted session vault is kept (default ~/.veritas_gate/vaults)")
+    watch.set_defaults(run=cmd_clipboard_watch)
+
+    env = sub.add_parser("setup-env", help="point OPENAI_BASE_URL / ANTHROPIC_BASE_URL at the local gate (dry run unless --apply / --revert)")
+    mutate = env.add_mutually_exclusive_group()
+    mutate.add_argument("--apply", action="store_true", help="back up the two variables, then set them (current user only, no admin)")
+    mutate.add_argument("--revert", action="store_true", help="restore the backed-up values exactly")
+    env.add_argument("--backup-path", default=None, help="backup JSON (default ~/.veritas_gate/env_backup.json)")
+    env.add_argument("--json", action="store_true")
+    env.set_defaults(run=cmd_setup_env)
 
     ver = sub.add_parser("verify-chain", help="verify the audit ledger hash chain (exit 2 on tampering)")
     ver.add_argument("--anchor", default=None, help="externally kept head hash")
