@@ -166,10 +166,11 @@ def test_start_and_stop_run_a_real_background_loop(tmp_path):
 
 
 def test_invalid_mode_and_interval_are_refused(tmp_path):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as bad_mode:
         ClipboardWatchdog(MemoryPort(), mode="NOPE")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as bad_interval:
         ClipboardWatchdog(MemoryPort(), interval_ms=10)
+    assert "mode must be one of" in str(bad_mode.value) and "at least 50" in str(bad_interval.value)
 
 
 # ---------------------------------------------------------------------------------------------- cockpit API
@@ -315,5 +316,6 @@ def test_revert_without_a_backup_is_refused(tmp_path, monkeypatch):
 
 
 def test_apply_and_revert_cannot_be_combined(tmp_path):
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as refused:
         _run("setup-env", "--apply", "--revert", "--backup-path", str(tmp_path / "b.json"))
+    assert refused.value.code == 2 and not (tmp_path / "b.json").exists()

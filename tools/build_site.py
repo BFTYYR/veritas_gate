@@ -18,6 +18,7 @@ import platform
 import sys
 from pathlib import Path
 
+from tools.build_ciso_brief import build as build_ciso_brief
 from veritas_gate.bench.latency_bench import run_benchmark
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,6 +253,7 @@ HTML = """<!doctype html>
   <p class="lead">VERITAS-GATE bilgisayarınızda çalışır. Metni, dosyayı ve MCP araç çağrısını modele ulaşmadan tarar; IBAN, TCKN, kart, telefon, e-posta ve API anahtarını jetonla değiştirir, yanıtı yalnız sizde geri çözer. Her karar SHA-256 zincirli bir deftere yazılır.</p>
   <div class="cta">
     <a class="btn primary" href="#simulator">Canlı simülatörü dene</a>
+    <a class="btn" href="ciso-brief.html">CISO Teknik Föyü (A4)</a>
     @@CTA@@
   </div>
   <ul class="facts" aria-label="Ölçülen özet">
@@ -369,6 +371,7 @@ def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", requests: int = 50
         raise SystemExit("unfilled template marker in page")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(page.encode("utf-8"))
+    build_ciso_brief(out.with_name("ciso-brief.html"), report=report)  # the A4 brief the hero links to, from the same measured run
     return out
 
 

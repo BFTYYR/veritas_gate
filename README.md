@@ -83,6 +83,26 @@ The CLI keeps the restore vault in `~/.veritas_gate/vaults/<session>.json` (over
 
 `--ttl-hours N` sets the lifetime (default 24). An expired vault is refused with `VAULT_EXPIRED` and deleted; any modification, a wrong password or another Windows user gives `VAULT_TAMPERED`. `unmask-file` deletes the vault unless you pass `--keep-vault`. `python -m veritas_gate vault-purge` removes every vault file, `--expired-only` only the expired ones.
 
+## v3.2: active clipboard watchdog and one-command setup
+
+```powershell
+python -m veritas_gate clipboard-watch --mode auto-mask      # or: audit | alert   (--interval-ms 400, --once)
+python -m veritas_gate setup-env                              # dry run: shows the plan, writes nothing
+python -m veritas_gate setup-env --apply                      # backs up, then sets the two variables (current user, no admin)
+python -m veritas_gate setup-env --revert                     # restores the backed-up values exactly
+```
+
+- `clipboard-watch` polls the clipboard. `AUTO_MASK` replaces sensitive text with `«VG:...»` tokens and writes the real values to an
+  encrypted session vault (DPAPI on Windows); `AUDIT_ONLY` records counts in the ledger and leaves the clipboard alone; `ALERT_ONLY`
+  only lists the event. Its own output is never processed again (SHA-256 of what it last saw and wrote), and the 50-event ring and the
+  ledger hold types and counts only. The cockpit has the same switch (Kapalı / Denetim / Otomatik Maske).
+- `setup-env` touches exactly `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` under `HKCU\Environment`. No API key is read, written or backed
+  up. The backup is `~/.veritas_gate/env_backup.json` (`--backup-path` to move it); a variable that did not exist is deleted on revert.
+  If one of the two changed after the backup was taken, `--apply` refuses until you `--revert`.
+- `python -m tools.build_site` also writes `dist/site/ciso-brief.html`, a one-page A4 security brief for a CISO (latency is measured at
+  build time; the page prints on one sheet; no script, no CDN).
+- Watchdog limit: it polls (default 400 ms), so a paste within that window can still carry the raw text. For a hard guarantee use the proxy.
+
 ## SIEM export, doctor, bundle, benchmark
 
 ```powershell
