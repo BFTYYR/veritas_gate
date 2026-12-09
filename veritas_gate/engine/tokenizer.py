@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from veritas_gate.engine import fpe_bridge
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS, Detection, PolicyLike, detect
 
 TOKEN_MODES = ("token", "fpe")
@@ -99,6 +100,11 @@ class SessionVault:
     def _fingerprint(self, kind: str, value: str) -> str:
         return hmac.new(self._key, f"{kind}\x00{value}".encode(), hashlib.sha256).hexdigest()
 
+    def _fake(self, kind: str, value: str, attempt: int) -> str:
+        """Keyed, deterministic fake for the kinds fpe_bridge shapes (TR IBAN, TCKN, e-mail, phone); a random same-shape value for the rest."""
+        fake = fpe_bridge.format_preserving(self._key, kind, value, attempt)
+        return fake if fake is not None else _synthetic(kind, value)
+
     def token_for(self, kind: str, value: str) -> str:
         fingerprint = self._fingerprint(kind, value)
         existing = self._by_fingerprint.get(fingerprint)
@@ -108,9 +114,11 @@ class SessionVault:
         if self.mode == "token":
             token = f"«VG:{kind}:{self._counters[kind]:02d}»"
         else:
-            token = _synthetic(kind, value)
+            attempt = 0
+            token = self._fake(kind, value, attempt)
             while token in self._to_real or token == value:
-                token = _synthetic(kind, value)
+                attempt += 1
+                token = self._fake(kind, value, attempt)
         self._by_fingerprint[fingerprint] = token
         self._to_real[token] = value
         self._kinds[token] = kind
