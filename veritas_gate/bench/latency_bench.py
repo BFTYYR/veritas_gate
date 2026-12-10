@@ -93,7 +93,7 @@ def run_benchmark(requests: int = DEFAULT_REQUESTS, seed: int = 20261207) -> dic
             for text in texts:
                 vault = SessionVault("token")
                 t0 = time.perf_counter_ns()
-                result = tokenize_text(text, vault)
+                result = tokenize_text(text, vault, enterprise_kinds=True)  # the proxy's real path, with the four v3.4 detectors on
                 t1 = time.perf_counter_ns()
                 restored = detokenize_text(result.text, vault)
                 t2 = time.perf_counter_ns()

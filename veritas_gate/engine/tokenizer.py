@@ -17,6 +17,7 @@ from typing import Any
 
 from veritas_gate.engine import fpe_bridge
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS, Detection, PolicyLike, detect
+from veritas_gate.engine.enterprise import BLOCK_KINDS, FPE_ONLY_KINDS
 from veritas_gate.engine.stream_detokenizer import StreamDetokenizer as StreamDetokenizer
 from veritas_gate.engine.stream_detokenizer import TokenIndex, scan_tokens
 
@@ -113,7 +114,7 @@ class SessionVault:
         if existing is not None:
             return existing
         self._counters[kind] = self._counters.get(kind, 0) + 1
-        if self.mode == "token":
+        if self.mode == "token" or kind in BLOCK_KINDS:  # a code or contract block cannot keep its shape: it gets a short typed token
             token = f"«VG:{kind}:{self._counters[kind]:02d}»"
         else:
             attempt = 0
@@ -191,17 +192,19 @@ def _merge(into: dict[str, int], more: dict[str, int]) -> None:
         into[kind] = into.get(kind, 0) + n
 
 
-def scan_text(text: str, rules: PolicyLike | None = None) -> TokenizeResult:
+def scan_text(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool = False) -> TokenizeResult:
     """Detect only (AUDIT_ONLY): text unchanged, counts filled."""
-    found = detect(text, rules)
+    found = detect(text, rules, enterprise_kinds=enterprise_kinds)
     counts: dict[str, int] = {}
     for item in found:
         counts[item.kind] = counts.get(item.kind, 0) + 1
     return TokenizeResult(text, counts, tuple(found))
 
 
-def tokenize_text(text: str, vault: SessionVault, rules: PolicyLike | None = None) -> TokenizeResult:
-    found = detect(text, rules)
+def tokenize_text(text: str, vault: SessionVault, rules: PolicyLike | None = None, *, enterprise_kinds: bool = False) -> TokenizeResult:
+    found = detect(text, rules, enterprise_kinds=enterprise_kinds)
+    if vault.mode != "fpe":  # amounts and reference codes are only rewritten when the user chose format-preserving mode; mask mode leaves them
+        found = [item for item in found if item.kind not in FPE_ONLY_KINDS]
     out, cursor, counts = [], 0, {}
     for item in found:
         out.append(text[cursor:item.start])
@@ -212,7 +215,8 @@ def tokenize_text(text: str, vault: SessionVault, rules: PolicyLike | None = Non
     return TokenizeResult("".join(out), counts, tuple(found))
 
 
-def tokenize_json(value: Any, vault: SessionVault, counts: dict[str, int] | None = None, rules: PolicyLike | None = None) -> tuple[Any, dict[str, int]]:
+def tokenize_json(value: Any, vault: SessionVault, counts: dict[str, int] | None = None, rules: PolicyLike | None = None,
+                  *, enterprise_kinds: bool = False) -> tuple[Any, dict[str, int]]:
     """Tokenize every string leaf of a JSON document (dict keys are structure and stay untouched).
 
     A string leaf that is itself a JSON document is parsed, tokenized structurally and re-serialised, so the
@@ -223,35 +227,35 @@ def tokenize_json(value: Any, vault: SessionVault, counts: dict[str, int] | None
         inner = _json_container(value)
         if inner is not None:
             local: dict[str, int] = {}
-            clean, _ = tokenize_json(inner, vault, local, rules)
+            clean, _ = tokenize_json(inner, vault, local, rules, enterprise_kinds=enterprise_kinds)
             if local:
                 _merge(counts, local)
                 return json.dumps(clean, ensure_ascii=False, separators=(",", ":")), counts
-        result = tokenize_text(value, vault, rules)
+        result = tokenize_text(value, vault, rules, enterprise_kinds=enterprise_kinds)
         _merge(counts, result.counts)
         return result.text, counts
     if isinstance(value, list):
-        return [tokenize_json(item, vault, counts, rules)[0] for item in value], counts
+        return [tokenize_json(item, vault, counts, rules, enterprise_kinds=enterprise_kinds)[0] for item in value], counts
     if isinstance(value, dict):
-        return {key: tokenize_json(item, vault, counts, rules)[0] for key, item in value.items()}, counts
+        return {key: tokenize_json(item, vault, counts, rules, enterprise_kinds=enterprise_kinds)[0] for key, item in value.items()}, counts
     return value, counts
 
 
-def scan_json(value: Any, counts: dict[str, int] | None = None, rules: PolicyLike | None = None) -> dict[str, int]:
+def scan_json(value: Any, counts: dict[str, int] | None = None, rules: PolicyLike | None = None, *, enterprise_kinds: bool = False) -> dict[str, int]:
     counts = {} if counts is None else counts
     if isinstance(value, str):
-        found = scan_text(value, rules).counts
+        found = scan_text(value, rules, enterprise_kinds=enterprise_kinds).counts
         if not found:
             inner = _json_container(value)
             if inner is not None:
-                scan_json(inner, counts, rules)
+                scan_json(inner, counts, rules, enterprise_kinds=enterprise_kinds)
         _merge(counts, found)
     elif isinstance(value, list):
         for item in value:
-            scan_json(item, counts, rules)
+            scan_json(item, counts, rules, enterprise_kinds=enterprise_kinds)
     elif isinstance(value, dict):
         for item in value.values():
-            scan_json(item, counts, rules)
+            scan_json(item, counts, rules, enterprise_kinds=enterprise_kinds)
     return counts
 
 

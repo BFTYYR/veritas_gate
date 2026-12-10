@@ -20,7 +20,8 @@ from veritas_gate.audit.audit_mode import SEVERITY, window_summary
 
 SEVERITY_TR = {"critical": "Kritik", "high": "Yüksek", "medium": "Orta", "low": "Düşük"}
 ENTITY_TR = {"PEM": "Özel anahtar (PEM)", "APIKEY": "API anahtarı", "JWT": "JWT oturum jetonu", "IBAN": "IBAN", "TCKN": "TC kimlik no", "CARD": "Banka kartı",
-             "CUSTOM": "Kurum tanımlı veri", "PHONE": "Telefon", "EMAIL": "E-posta"}
+             "CUSTOM": "Kurum tanımlı veri", "PHONE": "Telefon", "EMAIL": "E-posta", "SOURCE_CODE": "Kaynak kod bloğu",
+             "CONTRACT_CLAUSE": "Sözleşme maddesi", "AMOUNT": "Para tutarı", "REF": "Belge referans kodu"}
 
 CSS = """
 :root { color-scheme: light; --bg: #eef0f3; --paper: #fff; --text: #14181f; --muted: #4a5360; --line: #cfd4db; --accent: #0b4fb3; --mono: ui-monospace, "Cascadia Mono", Consolas, monospace; }

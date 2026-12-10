@@ -35,7 +35,7 @@ from veritas_gate.audit.audit_mode import AuditSink
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.engine import exfil_guard
-from veritas_gate.engine.detectors import HIGH_RISK_KINDS
+from veritas_gate.engine.detectors import LLM_RISK_KINDS
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, tokenize_json
 from veritas_gate.policy.budget_guard import QuotaTracker, provider_host_allowed
 from veritas_gate.policy.rules import PolicyRules
@@ -132,13 +132,13 @@ class _PinnedHTTP(http.client.HTTPConnection):
 def screen_body(body: Any, mode: str, vault: SessionVault, rules: PolicyRules | None) -> tuple[Any, dict[str, int], str, bool]:
     """Apply the policy mode to a request body: (outgoing body, entity counts, ledger action, blocked?)."""
     if mode == "REDACT_FORWARD":
-        outgoing, counts = tokenize_json(body, vault, rules=rules)
+        outgoing, counts = tokenize_json(body, vault, rules=rules, enterprise_kinds=True)
         return outgoing, counts, "REDACTED" if counts else "ALLOWED", False
-    counts = scan_json(body, rules=rules)
+    counts = scan_json(body, rules=rules, enterprise_kinds=True)
     if mode == "BLOCK_ON_LEAK":
-        if any(kind in HIGH_RISK_KINDS for kind in counts):
+        if any(kind in LLM_RISK_KINDS for kind in counts):
             return body, counts, "BLOCKED", True
-        outgoing, counts = tokenize_json(body, vault, rules=rules)  # low-risk identifiers (e-mail, phone) are still redacted on the way out
+        outgoing, counts = tokenize_json(body, vault, rules=rules, enterprise_kinds=True)  # low-risk identifiers (e-mail, phone) are still redacted on the way out
         return outgoing, counts, "REDACTED" if counts else "ALLOWED", False
     return body, counts, "AUDITED" if counts else "ALLOWED", False  # AUDIT_ONLY: look, record, change nothing
 
@@ -450,10 +450,10 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 if isinstance(body, dict) and isinstance(body.get("text"), str):
                     vault = SessionVault(config.token_mode)
-                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy)
+                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy, enterprise_kinds=True)
                     app.ledger.append(session_id=vault.session_id, provider="sandbox", mode=app.mode, counts=counts, action="REDACTED" if counts else "ALLOWED")
                     self._reply(200, _json_bytes({"sanitized": sanitized, "restored": detokenize_json(sanitized, vault), "counts": counts,
-                                                  "high_risk": any(k in HIGH_RISK_KINDS for k in counts)}))
+                                                  "high_risk": any(k in LLM_RISK_KINDS for k in counts)}))
                 elif body is not None:
                     self._error(400, "invalid_body", 'expected {"text": "..."}')
             else:

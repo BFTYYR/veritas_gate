@@ -125,9 +125,27 @@ python -m veritas_gate serve --mode enforce                          # BLOCK_ON_
   TR IBAN and TCKN come back as valid-checksum values of the same shape, e-mail as `anon_<12 hex>@redacted.local`, phone keeps layout and
   its first two digits. The same value always gets the same fake value within a session, the real value is restored in memory, and the
   mapping is gone when the session ends. Cards, API keys, JWTs, PEM blocks and non-TR IBANs keep the earlier random same-shape value.
-  Amounts and structured reference codes are supported by `FpeSession.protect("AMOUNT" | "REF", value)`; the detectors do not look for
-  them on their own, because a bare number or code is not recognisable as sensitive without a custom policy rule.
-- "Corporate contract / source code" classes appear in the report only through `CUSTOM` rules in `veritas_policy.json`; there is no built-in detector.
+  Amounts and structured reference codes are supported by `FpeSession.protect("AMOUNT" | "REF", value)`; since v3.4 built-in detectors
+  find them (see below).
+- Corporate contract and source-code classes can still be added through `CUSTOM` rules in `veritas_policy.json`; v3.4 also ships built-in detectors.
+
+## v3.4: four built-in enterprise detectors
+
+`SOURCE_CODE`, `CONTRACT_CLAUSE`, `AMOUNT` and `REF` (`veritas_gate/engine/enterprise.py`, standard library only, pre-compiled, bounded
+quantifiers, linear time). They run in the LLM proxy and in `--mode audit-only`; the MCP guard, clipboard and file CLI keep their v3.3 behaviour.
+
+- `SOURCE_CODE`: a fenced block of three or more lines, a multi-line run of code lines (Python, JS, Java, C, SQL, Dockerfile, YAML secret
+  keys) or one line with two strong code signals. A normal sentence never matches.
+- `CONTRACT_CLAUSE`: a paragraph with signals from at least two different groups (NDA / confidentiality, parties, clause number, penalty,
+  tax id, trade registry, agreement framing), Turkish or English, any letter case.
+- `AMOUNT`: `125.000,00 TL`, `₺85.400`, `$49,500`, `EUR 18.400`, `USD 12,000.50`. `REF`: `FTR-2026-004812`, `GIB2026000012345`, `SZL-2026-091`.
+- Blocks are cut around a secret or identity number they contain; the secret is detected on its own. A block gets a short `«VG:KIND:nn»`
+  token in every redaction mode and is restored byte for byte, also while streaming.
+- `AMOUNT` and `REF` are always counted by the audit. They are rewritten only with `--redaction-mode fpe` (same shape, same currency mark,
+  restored exactly); in mask mode they are left as typed.
+- `--mode enforce` blocks `SOURCE_CODE` and `CONTRACT_CLAUSE`; amounts and references never block.
+- The audit database, its WAL and the A4 report hold counts, labels and 8-hex fingerprints only. Cockpit and report show the four new classes.
+- Portable bundle: `python packaging/build_windows_bundle.py --out artifacts/release/veritas_gate_v3.4_portable.zip` (writes `.sha256` next to it).
 
 ## SIEM export, doctor, bundle, benchmark
 

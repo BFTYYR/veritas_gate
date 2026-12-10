@@ -53,7 +53,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     mode = MODE_ALIASES.get(args.mode, args.mode)
     token_mode = {"mask": "token", "fpe": "fpe"}[args.redaction_mode] if args.redaction_mode else args.token_mode
-    sink = AuditSink(args.audit_db, rules) if mode == "AUDIT_ONLY" else None
+    sink = AuditSink(args.audit_db, rules, enterprise_kinds=True) if mode == "AUDIT_ONLY" else None
     config = ProxyConfig(host=args.host, port=args.port, mode=mode, token=credential, token_mode=token_mode,
                          ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules, audit_sink=sink)
     if sink is not None:

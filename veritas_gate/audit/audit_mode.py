@@ -26,7 +26,8 @@ from veritas_gate.engine.detectors import PolicyLike, detect
 from veritas_gate.engine.tokenizer import _json_container
 
 SEVERITY = {"PEM": "critical", "APIKEY": "critical", "JWT": "critical", "IBAN": "high", "TCKN": "high", "CARD": "high",
-            "CUSTOM": "medium", "PHONE": "medium", "EMAIL": "low"}
+            "CUSTOM": "medium", "PHONE": "medium", "EMAIL": "low", "SOURCE_CODE": "high", "CONTRACT_CLAUSE": "high",
+            "AMOUNT": "medium", "REF": "low"}
 WEIGHT = {"critical": 10, "high": 6, "medium": 3, "low": 1}
 SEVERITY_ORDER = ("critical", "high", "medium", "low")
 SCORE_HALF_POINT = 150  # a weighted total of 150 scores 50/100
@@ -35,7 +36,9 @@ CATEGORIES = {
     "Finansal veri (IBAN, kart)": ("IBAN", "CARD"),
     "Gizli anahtar ve kimlik bilgisi": ("PEM", "APIKEY", "JWT"),
     "İletişim bilgisi (e-posta, telefon)": ("EMAIL", "PHONE"),
-    "Kurum tanımlı veri (sözleşme, kaynak kod)": ("CUSTOM",),
+    "Kurum tanımlı veri": ("CUSTOM",),
+    "Kaynak kod ve sözleşme": ("SOURCE_CODE", "CONTRACT_CLAUSE"),
+    "Tutar ve belge referansı": ("AMOUNT", "REF"),
 }
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 _QUEUE_LIMIT = 10_000
@@ -97,21 +100,21 @@ def score_label(score: int) -> str:
     return "Kritik" if score >= 75 else "Yüksek" if score >= 50 else "Orta" if score >= 25 else "Düşük"
 
 
-def _walk(value: Any, rules: PolicyLike | None, out: list) -> None:
+def _walk(value: Any, rules: PolicyLike | None, out: list, enterprise_kinds: bool = False) -> None:
     if isinstance(value, str):
-        found = detect(value, rules)
+        found = detect(value, rules, enterprise_kinds=enterprise_kinds)
         if found:
             out.extend(found)
             return
         inner = _json_container(value)
         if inner is not None:
-            _walk(inner, rules, out)
+            _walk(inner, rules, out, enterprise_kinds)
     elif isinstance(value, list):
         for item in value:
-            _walk(item, rules, out)
+            _walk(item, rules, out, enterprise_kinds)
     elif isinstance(value, dict):
         for item in value.values():
-            _walk(item, rules, out)
+            _walk(item, rules, out, enterprise_kinds)
 
 
 @dataclass(frozen=True)
@@ -124,7 +127,9 @@ class Observation:
 class AuditSink:
     """Queue in front, one writer thread behind. `observe` never blocks and never raises into the request path."""
 
-    def __init__(self, path: Path | str | None = None, rules: PolicyLike | None = None, queue_limit: int = _QUEUE_LIMIT) -> None:
+    def __init__(self, path: Path | str | None = None, rules: PolicyLike | None = None, queue_limit: int = _QUEUE_LIMIT,
+                 *, enterprise_kinds: bool = False) -> None:
+        self.enterprise_kinds = enterprise_kinds  # also count SOURCE_CODE, CONTRACT_CLAUSE, AMOUNT and REF (the CLI switches it on)
         self.path = Path(path) if path else default_audit_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._rules = rules
@@ -234,7 +239,7 @@ class AuditSink:
 
     def _write(self, item: Observation) -> None:
         found: list = []
-        _walk(item.body, self._rules, found)
+        _walk(item.body, self._rules, found, self.enterprise_kinds)
         tally: dict[tuple[str, str], int] = {}
         for detection in found:
             key = (detection.kind, self._fingerprint(detection.kind, detection.value))

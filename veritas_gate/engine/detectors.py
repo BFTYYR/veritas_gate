@@ -13,9 +13,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from veritas_gate.engine import enterprise
+
 HIGH_RISK_KINDS = frozenset({"APIKEY", "JWT", "PEM", "CARD", "IBAN", "TCKN", "CUSTOM"})
-ALL_KINDS = ("PEM", "JWT", "APIKEY", "IBAN", "CARD", "TCKN", "EMAIL", "PHONE", "CUSTOM")
-PRIORITY = {"PEM": 100, "JWT": 95, "APIKEY": 90, "IBAN": 85, "CARD": 80, "TCKN": 75, "CUSTOM": 70, "EMAIL": 60, "PHONE": 50}
+# Corporate crown jewels: a leak guard for the LLM proxy blocks on these too. The MCP guard does not (tools legitimately carry code).
+ENTERPRISE_RISK_KINDS = frozenset({"SOURCE_CODE", "CONTRACT_CLAUSE"})
+LLM_RISK_KINDS = HIGH_RISK_KINDS | ENTERPRISE_RISK_KINDS
+ALL_KINDS = ("PEM", "JWT", "APIKEY", "IBAN", "CARD", "TCKN", "EMAIL", "PHONE", "CUSTOM", *enterprise.ENTERPRISE_KINDS)
+PRIORITY = {"PEM": 100, "JWT": 95, "APIKEY": 90, "IBAN": 85, "CARD": 80, "TCKN": 75, "SOURCE_CODE": 72, "CONTRACT_CLAUSE": 71,
+            "CUSTOM": 70, "EMAIL": 60, "AMOUNT": 55, "REF": 52, "PHONE": 50}
 
 
 @dataclass(frozen=True)
@@ -153,8 +159,33 @@ def _card_ok(candidate: str) -> bool:
     return luhn_valid(re.sub(r"[ -]", "", candidate))
 
 
-def detect(text: str, rules: PolicyLike | None = None) -> list[Detection]:
+def _free_segments(block: Detection, chosen: list[Detection]) -> list[Detection]:
+    """A block detection minus the higher-priority detections inside it: only pieces long enough to matter are kept."""
+    pieces: list[tuple[int, int]] = []
+    cursor = block.start
+    for other in sorted((c for c in chosen if c.start < block.end and c.end > block.start), key=lambda c: c.start):
+        if other.start > cursor:
+            pieces.append((cursor, other.start))
+        cursor = max(cursor, other.end)
+    if cursor < block.end:
+        pieces.append((cursor, block.end))
+    return [Detection(block.kind, s, e, block.value[s - block.start:e - block.start])
+            for s, e in pieces if e - s >= enterprise.MIN_BLOCK_SEGMENT]
+
+
+def _enterprise_raw(text: str, original: str) -> list[Detection]:
+    raw = [Detection("AMOUNT", s, e, text[s:e]) for s, e in enterprise.find_amounts(text)]
+    raw.extend(Detection("REF", s, e, text[s:e]) for s, e in enterprise.find_references(text))
+    raw.extend(Detection("SOURCE_CODE", s, e, original[s:e]) for s, e in enterprise.find_source_code(text))
+    raw.extend(Detection("CONTRACT_CLAUSE", s, e, original[s:e]) for s, e in enterprise.find_contract_clauses(text))
+    return raw
+
+
+def detect(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool = False) -> list[Detection]:
     """All accepted, non-overlapping detections in text order (higher priority wins an overlap).
+
+    `enterprise_kinds` adds SOURCE_CODE, CONTRACT_CLAUSE, AMOUNT and REF (the LLM proxy and the audit ledger switch it on). A block
+    kind never swallows a secret or an identity number: it is cut around them, and the pieces that remain are detected on their own.
 
     Matching runs on a folded copy (see `fold_text`), so a fullwidth or Arabic-Indic TCKN or an IBAN grouped with no-break spaces is caught
     like its ASCII twin; each detection's value is the folded (ASCII) form of the span, and offsets always refer to the original text.
@@ -176,12 +207,16 @@ def detect(text: str, rules: PolicyLike | None = None) -> list[Detection]:
     raw.extend(Detection("EMAIL", m.start(), m.end(), m.group(0)) for m in _RE_EMAIL.finditer(text))
     raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))
 
+    if enterprise_kinds:
+        raw.extend(_enterprise_raw(text, original))
     if rules is not None:
         raw.extend(rules.find(original))
     raw.sort(key=lambda d: (-PRIORITY[d.kind], -(d.end - d.start), d.start))
     chosen: list[Detection] = []
     for item in raw:
-        if all(item.end <= other.start or item.start >= other.end for other in chosen):
+        if item.kind in enterprise.BLOCK_KINDS:
+            chosen.extend(_free_segments(item, chosen))
+        elif all(item.end <= other.start or item.start >= other.end for other in chosen):
             chosen.append(item)
     chosen.sort(key=lambda d: d.start)
     return chosen
