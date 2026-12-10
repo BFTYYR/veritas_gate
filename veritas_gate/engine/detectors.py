@@ -181,7 +181,8 @@ def _enterprise_raw(text: str, original: str) -> list[Detection]:
     return raw
 
 
-def detect(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool = False) -> list[Detection]:
+def detect(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool = False,
+           kinds: frozenset[str] | None = None) -> list[Detection]:
     """All accepted, non-overlapping detections in text order (higher priority wins an overlap).
 
     `enterprise_kinds` adds SOURCE_CODE, CONTRACT_CLAUSE, AMOUNT and REF (the LLM proxy and the audit ledger switch it on). A block
@@ -209,6 +210,8 @@ def detect(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool
 
     if enterprise_kinds:
         raw.extend(_enterprise_raw(text, original))
+    if kinds is not None:  # a policy profile switches detectors off before overlaps are resolved; company rules (CUSTOM) always stay
+        raw = [item for item in raw if item.kind in kinds]
     if rules is not None:
         raw.extend(rules.find(original))
     raw.sort(key=lambda d: (-PRIORITY[d.kind], -(d.end - d.start), d.start))

@@ -148,6 +148,11 @@
       const audit = body.audit;
       $("audit-state").textContent = body.audit_enabled ? (body.audit_only ? "aktif (engellemez)" : "beklemede") : "kapalı";
       $("audit-redaction").textContent = body.redaction_mode;
+      $("audit-profile").textContent = String(body.profile || "default");
+      const lock = body.supply_chain || { status: "NOT_CONFIGURED", locked_files: 0, capability_count: 0, seal_short: "" };
+      $("lock-status").textContent = lock.status;
+      $("lock-row").dataset.state = lock.status === "TAMPERED" ? "tamper" : (lock.status === "VERIFIED" ? "ok" : "idle");
+      $("lock-detail").textContent = lock.status === "VERIFIED" ? lock.locked_files + " dosya · " + lock.capability_count + " yetenek · " + lock.seal_short : (lock.status === "TAMPERED" ? "ALARM: kilit mührü doğrulanamadı" : "isteğe bağlı");
       $("audit-leaks").textContent = String(audit ? audit.leaks : 0);
       $("audit-score").textContent = String(audit ? audit.score : 0);
       $("audit-telemetry").textContent = "%" + String(body.telemetry_completeness_pct === undefined ? 100 : body.telemetry_completeness_pct);

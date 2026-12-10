@@ -147,6 +147,32 @@ quantifiers, linear time). They run in the LLM proxy and in `--mode audit-only`;
 - The audit database, its WAL and the A4 report hold counts, labels and 8-hex fingerprints only. Cockpit and report show the four new classes.
 - Portable bundle: `python packaging/build_windows_bundle.py --out artifacts/release/veritas_gate_v3.4_portable.zip` (writes `.sha256` next to it).
 
+## v3.5: sector profiles, AEGIS lock status, exact FPE inverse
+
+```powershell
+python -m veritas_gate serve --profile legal-nda
+python -m veritas_gate audit-report --profile finance-kvkk --aegis-lock aegis.lock.json --out rapor.html
+```
+
+| Profile | Detectors on | Stops a request (enforce) | Default mode / redaction |
+|---|---|---|---|
+| `default` | all 12 built-in, v3.4 behaviour unchanged | the v3.4 set | as before |
+| `agency-code` | `SOURCE_CODE`, `REF`, `PEM`, `JWT`, `APIKEY`, `IBAN`, `CARD`, `TCKN`, `EMAIL`, `PHONE` | secrets, `IBAN`, `CARD`, `TCKN` | enforce, fpe |
+| `legal-nda` | `CONTRACT_CLAUSE`, `TCKN`, `IBAN`, `AMOUNT`, `REF` | `CONTRACT_CLAUSE`, `TCKN`, `IBAN` | enforce, fpe |
+| `finance-kvkk` | `TCKN`, `IBAN`, `CARD`, `AMOUNT`, `REF` | `TCKN`, `IBAN`, `CARD` | audit-only, fpe; hand `.docx` / `.xlsx` over through the file airlock |
+| `strict-all` | every built-in detector | anything detected | enforce, fpe |
+
+- An explicit `--mode` or `--redaction-mode` always beats the profile. Company `CUSTOM` rules stay on under every profile.
+- An unknown profile name exits with code `3` and the list of valid names, with no traceback.
+- `--aegis-lock <file>` reads an `aegis.lock.json` read-only (standard library only, no import of the AEGIS tool), recomputes its SHA-256
+  seal and shows `VERIFIED`, `TAMPERED` or `NOT_CONFIGURED` with file and capability counts in the cockpit and as a
+  "Supply-Chain Lock Status" row on the A4 report. No lock configured is quiet; a bad seal is a red alarm. File names never leave the reader.
+  The row is not part of the report's integrity seal.
+- FPE fix: `format_preserving` is now a pure keyed permutation per (key, tweak), so `restore_digits` inverts it exactly. v3.4 skipped
+  candidates that shared a 6-digit run with the original and then decoded about 0.06 % of IBANs and 0.1 % of phones to another value.
+  The "no shared run" rule now lives in the session layer, which stores the tweak. A 10,000-random-key test covers IBAN, TCKN and phone.
+- Portable bundle: `python packaging/build_windows_bundle.py --out artifacts/release/veritas_gate_v3.5_portable.zip`.
+
 ## SIEM export, doctor, bundle, benchmark
 
 ```powershell

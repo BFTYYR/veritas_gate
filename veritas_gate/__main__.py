@@ -17,12 +17,13 @@ from veritas_gate import __version__, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import compliance_report, shadow_report, siem_exporter
+from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_exporter
 from veritas_gate.audit.audit_mode import AuditSink, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
 from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
+from veritas_gate.policy.profiles import EXIT_BAD_PROFILE, PROFILE_NAMES, ProfileError, get_profile
 from veritas_gate.policy.rules import PolicyError, PolicyRules
 from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
 
@@ -51,11 +52,19 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except PolicyError as exc:
         print(f"policy error: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    mode = MODE_ALIASES.get(args.mode, args.mode)
-    token_mode = {"mask": "token", "fpe": "fpe"}[args.redaction_mode] if args.redaction_mode else args.token_mode
-    sink = AuditSink(args.audit_db, rules, enterprise_kinds=True) if mode == "AUDIT_ONLY" else None
+    try:
+        profile = get_profile(args.profile)
+    except ProfileError as exc:
+        print(f"profile error: {exc}", file=sys.stderr)
+        return EXIT_BAD_PROFILE
+    chosen = args.mode or profile.mode or "REDACT_FORWARD"  # an explicit flag beats the profile
+    mode = MODE_ALIASES.get(chosen, chosen)
+    wanted = args.redaction_mode or (None if args.token_mode != "token" else profile.redaction)
+    token_mode = {"mask": "token", "fpe": "fpe"}[wanted] if wanted else args.token_mode
+    sink = AuditSink(args.audit_db, rules, enterprise_kinds=True, kinds=profile.kinds) if mode == "AUDIT_ONLY" else None
     config = ProxyConfig(host=args.host, port=args.port, mode=mode, token=credential, token_mode=token_mode,
-                         ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules, audit_sink=sink)
+                         ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules, audit_sink=sink,
+                         profile=profile.name, aegis_lock=Path(args.aegis_lock) if args.aegis_lock else None)
     if sink is not None:
         print(f"audit-only: nothing is blocked or changed; counts and fingerprints go to {sink.path}", file=sys.stderr)
     serve(config)
@@ -63,12 +72,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_report(args: argparse.Namespace) -> int:
+    try:
+        profile = get_profile(args.profile)
+    except ProfileError as exc:
+        print(f"profile error: {exc}", file=sys.stderr)
+        return EXIT_BAD_PROFILE
     db = Path(args.db) if args.db else default_audit_path()
     if not db.is_file():
         print(f"no audit database at {db}; run `serve --mode audit-only` first", file=sys.stderr)
         return EXIT_ERROR
-    out, seal = shadow_report.build(db, args.out, days=args.days)
-    print(json.dumps({"report": str(out), "days": args.days, "seal_sha256": seal, "file_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}, ensure_ascii=False))
+    lock = aegis_seal.verify_lock(args.aegis_lock)
+    out, seal = shadow_report.build(db, args.out, days=args.days, supply_chain=lock)
+    print(json.dumps({"report": str(out), "days": args.days, "profile": profile.name, "supply_chain": lock["status"], "seal_sha256": seal, "file_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}, ensure_ascii=False))
     return EXIT_OK
 
 
@@ -349,8 +364,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p = sub.add_parser("serve", help="start the proxy and cockpit on 127.0.0.1")
     serve_p.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
     serve_p.add_argument("--port", type=int, default=8787)
-    serve_p.add_argument("--mode", default="REDACT_FORWARD", choices=[*MODES, *MODE_ALIASES], help="audit-only = AUDIT_ONLY plus the 0-PII audit ledger, enforce = BLOCK_ON_LEAK")
+    serve_p.add_argument("--mode", default=None, choices=[*MODES, *MODE_ALIASES], help="audit-only = AUDIT_ONLY plus the 0-PII audit ledger, enforce = BLOCK_ON_LEAK")
     serve_p.add_argument("--redaction-mode", default=None, choices=["mask", "fpe"], help="mask = «VG:...» tokens (default), fpe = format-preserving fake values")
+    serve_p.add_argument("--profile", default="default", help=f"sector policy profile: {', '.join(PROFILE_NAMES)} (an unknown name exits with code {EXIT_BAD_PROFILE})")
+    serve_p.add_argument("--aegis-lock", default=None, help="aegis.lock.json to verify read-only (shown as Supply-Chain Lock Status)")
     serve_p.add_argument("--audit-db", default=None, help="audit-only ledger (default ~/.veritas_gate/audit_ledger.db)")
     serve_p.add_argument("--token", default=None, help="optional local bearer token (or env VERITAS_GATE_TOKEN)")
     serve_p.add_argument("--token-mode", default="token", choices=["token", "fpe"])
@@ -392,6 +409,8 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--db", default=None, help="audit ledger (default ~/.veritas_gate/audit_ledger.db)")
     rep.add_argument("--out", required=True)
     rep.add_argument("--days", type=int, default=7)
+    rep.add_argument("--profile", default="default", help=f"sector policy profile: {', '.join(PROFILE_NAMES)} (an unknown name exits with code {EXIT_BAD_PROFILE})")
+    rep.add_argument("--aegis-lock", default=None, help="aegis.lock.json to verify read-only (adds the Supply-Chain Lock Status row)")
     rep.set_defaults(run=cmd_audit_report)
 
     ver = sub.add_parser("verify-chain", help="verify the audit ledger hash chain (exit 2 on tampering)")

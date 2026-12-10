@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
 from veritas_gate.airlock.clipboard_watchdog import WATCH_MODES, ClipboardPort, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import compliance_report, shadow_report, siem_exporter
+from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_exporter
 from veritas_gate.audit.audit_mode import AuditSink
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -38,6 +38,7 @@ from veritas_gate.engine import exfil_guard
 from veritas_gate.engine.detectors import LLM_RISK_KINDS
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, tokenize_json
 from veritas_gate.policy.budget_guard import QuotaTracker, provider_host_allowed
+from veritas_gate.policy.profiles import get_profile
 from veritas_gate.policy.rules import PolicyRules
 from veritas_gate.proxy.sse import SSEDetokenizer
 from veritas_gate.web import cockpit
@@ -73,6 +74,8 @@ class ProxyConfig:
     fail_closed: bool = True  # a screening or ledger failure stops the request (503) instead of letting it through
     policy: PolicyRules | None = None
     audit_sink: AuditSink | None = None  # passive audit: in AUDIT_ONLY every request body is queued here (counts + fingerprints, never a raw value)
+    profile: str = "default"  # policy profile name (veritas_gate.policy.profiles); unknown names are rejected by the CLI before this is built
+    aegis_lock: Path | None = None  # read-only supply-chain lock to verify; None: NOT_CONFIGURED
 
 
 def _is_blocked_address(address: str) -> bool:
@@ -129,16 +132,16 @@ class _PinnedHTTP(http.client.HTTPConnection):
         self.sock = socket.create_connection((self._ip, self.port), self.timeout)
 
 
-def screen_body(body: Any, mode: str, vault: SessionVault, rules: PolicyRules | None) -> tuple[Any, dict[str, int], str, bool]:
+def screen_body(body: Any, mode: str, vault: SessionVault, rules: PolicyRules | None, *, kinds: frozenset[str] | None = None, stop_kinds: frozenset[str] = LLM_RISK_KINDS) -> tuple[Any, dict[str, int], str, bool]:
     """Apply the policy mode to a request body: (outgoing body, entity counts, ledger action, blocked?)."""
     if mode == "REDACT_FORWARD":
-        outgoing, counts = tokenize_json(body, vault, rules=rules, enterprise_kinds=True)
+        outgoing, counts = tokenize_json(body, vault, rules=rules, enterprise_kinds=True, kinds=kinds)
         return outgoing, counts, "REDACTED" if counts else "ALLOWED", False
-    counts = scan_json(body, rules=rules, enterprise_kinds=True)
+    counts = scan_json(body, rules=rules, enterprise_kinds=True, kinds=kinds)
     if mode == "BLOCK_ON_LEAK":
-        if any(kind in LLM_RISK_KINDS for kind in counts):
+        if any(kind in stop_kinds for kind in counts):
             return body, counts, "BLOCKED", True
-        outgoing, counts = tokenize_json(body, vault, rules=rules, enterprise_kinds=True)  # low-risk identifiers (e-mail, phone) are still redacted on the way out
+        outgoing, counts = tokenize_json(body, vault, rules=rules, enterprise_kinds=True, kinds=kinds)  # low-risk identifiers (e-mail, phone) are still redacted on the way out
         return outgoing, counts, "REDACTED" if counts else "ALLOWED", False
     return body, counts, "AUDITED" if counts else "ALLOWED", False  # AUDIT_ONLY: look, record, change nothing
 
@@ -269,6 +272,7 @@ def _json_bytes(value: object) -> bytes:
 
 def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
     config = app.config
+    profile = get_profile(config.profile)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"  # streams are close-delimited: no chunk framing to get wrong
@@ -400,13 +404,14 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             elif path == "/api/audit-status":
                 sink = config.audit_sink
                 self._reply(200, _json_bytes({"audit_only": app.mode == "AUDIT_ONLY", "audit_enabled": sink is not None, "redaction_mode": "fpe" if config.token_mode == "fpe" else "mask",
-                                              "audit": sink.status() if sink is not None else None}))
+                                              "audit": sink.status() if sink is not None else None,
+                                              "profile": profile.name, "supply_chain": aegis_seal.verify_lock(config.aegis_lock)}))
             elif path == "/api/shadow-report":
                 if config.audit_sink is None:
                     self._error(404, "audit_disabled", "start the proxy with --mode audit-only to collect the audit ledger")
                     return
                 config.audit_sink.flush()
-                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7))
+                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7), supply_chain=aegis_seal.verify_lock(config.aegis_lock))
                 self._reply(200, page.encode("utf-8"), "text/html; charset=utf-8", {"Content-Disposition": 'attachment; filename="shadow_ai_risk_report.html"'})
             elif path == "/api/export-siem":
                 fmt = (parse_qs(urlsplit(self.path).query).get("format") or ["ocsf"])[0]
@@ -450,10 +455,10 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 if isinstance(body, dict) and isinstance(body.get("text"), str):
                     vault = SessionVault(config.token_mode)
-                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy, enterprise_kinds=True)
+                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy, enterprise_kinds=True, kinds=profile.kinds)
                     app.ledger.append(session_id=vault.session_id, provider="sandbox", mode=app.mode, counts=counts, action="REDACTED" if counts else "ALLOWED")
                     self._reply(200, _json_bytes({"sanitized": sanitized, "restored": detokenize_json(sanitized, vault), "counts": counts,
-                                                  "high_risk": any(k in LLM_RISK_KINDS for k in counts)}))
+                                                  "high_risk": any(k in profile.stopping_kinds for k in counts)}))
                 elif body is not None:
                     self._error(400, "invalid_body", 'expected {"text": "..."}')
             else:
@@ -538,7 +543,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 self._error(429, "VERITAS_QUOTA_EXCEEDED", f"agent quota exceeded ({verdict.reason}: {verdict.used}/{verdict.limit})")
                 return
             try:
-                outgoing, counts, action, blocked = screen_body(body, mode, vault, rules)
+                outgoing, counts, action, blocked = screen_body(body, mode, vault, rules, kinds=profile.kinds, stop_kinds=profile.stopping_kinds)
             except (RecursionError, ValueError):
                 if config.fail_closed:
                     self._error(503, "veritas_gate_unavailable", "screening failed; the request was not forwarded (fail_closed)")

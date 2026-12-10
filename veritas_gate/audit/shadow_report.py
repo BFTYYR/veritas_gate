@@ -51,6 +51,8 @@ progress { width: 100%; min-width: 60px; height: 10px; }
 .steps li { margin: 0 0 4px; }
 .seal { margin: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: #f6f7f9; font: .78rem/1.5 var(--mono); overflow-wrap: anywhere; }
 .small { margin: 6px 0 0; color: var(--muted); font-size: .78rem; }
+.lock-row { margin: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; }
+.lock-row.tampered { border-color: #a40e26; background: #fde8ec; color: #6e0818; font-weight: 700; }
 @media (max-width: 640px) { .facts { grid-template-columns: repeat(2, 1fr); } .sheet { padding: 12px; } }
 @page { size: A4; margin: 10mm; }
 @media print {
@@ -98,6 +100,21 @@ def _app_rows(summary: dict) -> str:
     return "".join(out)
 
 
+def _supply_chain_block(lock: dict | None) -> str:
+    """Supply-Chain Lock Status row. Absent summary: no block. NOT_CONFIGURED stays quiet; only a bad seal is an alarm."""
+    if lock is None:
+        return ""
+    status = lock["status"]
+    if status == "TAMPERED":
+        text = "<b>ALARM: kilit mührü doğrulanamadı.</b> Bağımlılık kilidi değiştirilmiş veya bozuk; dağıtımı durdurun ve kilidi yeniden üretin."
+    elif status == "VERIFIED":
+        text = f'Doğrulandı · {lock["locked_files"]} kilitli dosya · {lock["capability_count"]} yetenek · mühür {_esc(lock["seal_short"])}'
+    else:
+        text = "Kilit dosyası tanımlı değil (isteğe bağlı)."
+    cls = "lock-row tampered" if status == "TAMPERED" else "lock-row"
+    return f'<h2>Supply-Chain Lock Status</h2>\n<p class="{cls}" data-state="{_esc(status)}">{text}</p>'
+
+
 def _telemetry_line(summary: dict) -> str:
     """Telemetry integrity: how many observed requests were really scanned. Any drop turns the line into a visible warning."""
     meta = summary["telemetry"]
@@ -107,8 +124,8 @@ def _telemetry_line(summary: dict) -> str:
     return f'<p class="telemetry">{line}</p>'
 
 
-def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, str]:
-    """(HTML, seal). `generated_at` only labels the page; the seal covers the summary."""
+def render(summary: dict, generated_at: datetime | None = None, supply_chain: dict | None = None) -> tuple[str, str]:
+    """(HTML, seal). `generated_at` only labels the page; the seal covers the summary. `supply_chain` (aegis_seal.verify_lock result) adds one status row and is not part of the seal."""
     stamp = (generated_at or datetime.now(UTC)).strftime("%d.%m.%Y %H:%M UTC")
     totals, seal = summary["totals"], seal_of(summary)
     top = ", ".join(f'{_esc(row["app"])} ({row["score"]})' for row in summary["apps"][:3]) or "kayıt yok"
@@ -150,6 +167,7 @@ def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, st
 <li><b>Biçim koruyan maskeleme:</b> <code>--redaction-mode fpe</code>. Model sahte ama geçerli biçimli değer görür, yanıtta gerçek değer geri gelir.</li>
 <li><b>Zorlama:</b> <code>--mode enforce</code>. Yüksek riskli sır ve kimlikler çıkış yapmadan durdurulur.</li>
 </ol>
+{_supply_chain_block(supply_chain)}
 <h2>Bütünlük mührü</h2>
 <p class="seal">SHA-256 {_esc(seal)}</p>
 <p class="small">Mühür, bu sayfanın üretildiği özet verinin SHA-256 değeridir. Aynı pencere yeniden üretilirse aynı mühür çıkar. Oluşturma: {_esc(stamp)}. Veritabanı: yalnız tür, sayı, 8 hane parmak izi ve önem derecesi tutar.</p>
@@ -160,10 +178,10 @@ def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, st
     return page, seal
 
 
-def build(db_path: Path | str, out_path: Path | str, days: int = 7, now: datetime | None = None) -> tuple[Path, str]:
+def build(db_path: Path | str, out_path: Path | str, days: int = 7, now: datetime | None = None, supply_chain: dict | None = None) -> tuple[Path, str]:
     """Read the window, write the page (UTF-8) and return (path, seal)."""
     summary = window_summary(db_path, days=days, now=now)
-    page, seal = render(summary, now)
+    page, seal = render(summary, now, supply_chain)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8", newline="\n")

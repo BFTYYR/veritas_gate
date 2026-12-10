@@ -100,21 +100,21 @@ def score_label(score: int) -> str:
     return "Kritik" if score >= 75 else "Yüksek" if score >= 50 else "Orta" if score >= 25 else "Düşük"
 
 
-def _walk(value: Any, rules: PolicyLike | None, out: list, enterprise_kinds: bool = False) -> None:
+def _walk(value: Any, rules: PolicyLike | None, out: list, enterprise_kinds: bool = False, kinds: frozenset[str] | None = None) -> None:
     if isinstance(value, str):
-        found = detect(value, rules, enterprise_kinds=enterprise_kinds)
+        found = detect(value, rules, enterprise_kinds=enterprise_kinds, kinds=kinds)
         if found:
             out.extend(found)
             return
         inner = _json_container(value)
         if inner is not None:
-            _walk(inner, rules, out, enterprise_kinds)
+            _walk(inner, rules, out, enterprise_kinds, kinds)
     elif isinstance(value, list):
         for item in value:
-            _walk(item, rules, out, enterprise_kinds)
+            _walk(item, rules, out, enterprise_kinds, kinds)
     elif isinstance(value, dict):
         for item in value.values():
-            _walk(item, rules, out, enterprise_kinds)
+            _walk(item, rules, out, enterprise_kinds, kinds)
 
 
 @dataclass(frozen=True)
@@ -128,7 +128,8 @@ class AuditSink:
     """Queue in front, one writer thread behind. `observe` never blocks and never raises into the request path."""
 
     def __init__(self, path: Path | str | None = None, rules: PolicyLike | None = None, queue_limit: int = _QUEUE_LIMIT,
-                 *, enterprise_kinds: bool = False) -> None:
+                 *, enterprise_kinds: bool = False, kinds: frozenset[str] | None = None) -> None:
+        self.kinds = kinds  # a policy profile may restrict the counted classes
         self.enterprise_kinds = enterprise_kinds  # also count SOURCE_CODE, CONTRACT_CLAUSE, AMOUNT and REF (the CLI switches it on)
         self.path = Path(path) if path else default_audit_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,7 +240,7 @@ class AuditSink:
 
     def _write(self, item: Observation) -> None:
         found: list = []
-        _walk(item.body, self._rules, found, self.enterprise_kinds)
+        _walk(item.body, self._rules, found, self.enterprise_kinds, self.kinds)
         tally: dict[tuple[str, str], int] = {}
         for detection in found:
             key = (detection.kind, self._fingerprint(detection.kind, detection.value))
