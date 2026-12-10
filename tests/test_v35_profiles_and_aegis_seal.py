@@ -271,7 +271,7 @@ def test_cockpit_card_and_a4_row_render_each_lock_state_without_overflow_console
     page.on("request", lambda req: seen["external"].append(req.url) if not req.url.startswith(("file:", "data:", "about:", "http://127.0.0.1")) else None)
     try:
         page.goto(f"http://127.0.0.1:{proxy.port}/")
-        page.wait_for_function("document.getElementById('lock-status').textContent !== 'NOT_CONFIGURED' || " + ("true" if state == "NOT_CONFIGURED" else "false"))
+        page.wait_for_selector("#audit-profile:text-is('strict-all')")  # same-tick update of profile and lock fields; a selector wait needs no eval (CSP)
         assert page.inner_text("#lock-status") == state and page.inner_text("#audit-profile") == "strict-all"
         wanted = {"VERIFIED": "ok", "TAMPERED": "tamper", "NOT_CONFIGURED": "idle"}[state]
         assert page.get_attribute("#lock-row", "data-state") == wanted

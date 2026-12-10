@@ -239,7 +239,7 @@ def test_cockpit_audit_card_shows_the_state_downloads_the_report_and_stays_touch
     _watch(page, seen)
     try:
         page.goto(f"http://127.0.0.1:{proxy.port}/")
-        page.wait_for_function("document.getElementById('audit-state').textContent.startsWith('aktif')")
+        page.wait_for_selector("#audit-state:text-matches('^aktif')")  # selector wait: a string predicate is eval'd and the cockpit CSP forbids unsafe-eval
         assert page.inner_text("#audit-redaction") == "fpe"
         assert page.text_content("#h-audit") == "Pasif Denetim & FPE Durumu"
         metrics = page.evaluate("({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})")
