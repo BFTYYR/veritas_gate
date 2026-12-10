@@ -173,6 +173,25 @@ python -m veritas_gate audit-report --profile finance-kvkk --aegis-lock aegis.lo
   The "no shared run" rule now lives in the session layer, which stores the tweak. A 10,000-random-key test covers IBAN, TCKN and phone.
 - Portable bundle: `python packaging/build_windows_bundle.py --out artifacts/release/veritas_gate_v3.5_portable.zip`.
 
+## 15 Saniyede Windows Pilot Kurulumu (`install_audit_pilot.bat` + `launch_veritas_gate.pyw`)
+
+Yönetici hakkı yok, ağ erişimi yok; yalnız bu kullanıcı için `%LOCALAPPDATA%\VeritasGate` altına kurulur.
+
+1. `install_audit_pilot.bat` çift tıklanır. Önce ne yapılacağını gösterir (kuru çalıştırma, hiçbir şey yazılmaz), sonra `y` ile onay istenir.
+2. Kurulumdan sonra `%LOCALAPPDATA%\VeritasGate\app\launch_veritas_gate.pyw` açılır: durum rozeti (RUNNING / STOPPED / ERROR), Start / Stop, Mod ve Profil seçimi, **Open Cockpit** ve **Generate 7-day A4 Report**.
+3. Proxy yalnız `127.0.0.1` üzerinde dinler. Varsayılan mod `audit-only`: hiçbir şey engellenmez veya değiştirilmez, sadece sayılar ve parmak izleri `data\audit_ledger.db` içine yazılır.
+4. "Generate 7-day A4 Report" tek tıkla SHA-256 mühürlü, ham veri içermeyen `veritas_shadow_risk_report.html` üretir.
+
+```powershell
+python -B -m veritas_gate install                      # kuru çalıştırma (varsayılan): planı yazar, 0 yazma
+python -B -m veritas_gate install --apply --profile finance-kvkk --redaction-mode fpe --port 8787 --autostart
+python -B -m veritas_gate uninstall                    # kuru çalıştırma
+python -B -m veritas_gate uninstall --apply            # program dosyaları ve kendi HKCU Run değeri silinir; audit_ledger.db KALIR
+python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar da silinir (geri alınamaz)
+```
+
+`config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
+
 ## SIEM export, doctor, bundle, benchmark
 
 ```powershell

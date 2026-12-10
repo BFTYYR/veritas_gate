@@ -23,6 +23,7 @@ DEFAULT_OUT = ROOT / "artifacts" / "release" / "veritas_gate_win_portable.zip"
 TOP = "veritas_gate_portable"
 FIXED_TIME = (2026, 12, 7, 0, 0, 0)  # veri-kaynagi: zip tarihleri sabit; ayni kaynak her seferinde ayni bayti uretir
 INCLUDE_FILES = ("launch_veritas_gate.pyw", "install_veritas_startup.ps1", "README.md", "pyproject.toml")
+BATCH_FILES = ("install_audit_pilot.bat", "uninstall_veritas_gate.bat")  # shipped with CRLF line ends so cmd.exe runs them exactly as written
 FORBIDDEN = ("*/tests/*", "*/.git/*", "*/.git", "*/.github/*", "*__pycache__*", "*.pyc", "*.pyo", "*.db", "*.db-*", "*.sqlite*", "*.pem", "*.key", "*.p12", "*.pfx",
              "*/.env", "*/.env.*", "*.env", "*/secrets/*", "*/artifacts/*", "*/.pytest_cache/*", "*/.ruff_cache/*", "*test_*", "*/conftest.py")
 RUN_CMD = (
@@ -49,6 +50,9 @@ def _members() -> list[tuple[str, bytes]]:
             members[f"{TOP}/{path.relative_to(ROOT).as_posix()}"] = path.read_bytes()
     for name in INCLUDE_FILES:
         members[f"{TOP}/{name}"] = (ROOT / name).read_bytes()
+    for name in BATCH_FILES:
+        text = (ROOT / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        members[f"{TOP}/{name}"] = text
     members[f"{TOP}/run_veritas_gate.cmd"] = RUN_CMD.encode("ascii")
     members[f"{TOP}/veritas_policy.example.json"] = (json.dumps(EXAMPLE_POLICY, indent=2) + "\n").encode("utf-8")
     return sorted(members.items())
@@ -75,7 +79,7 @@ def verify_clean(archive_path: Path) -> tuple[bool, list[str], int]:
     with zipfile.ZipFile(archive_path) as archive:
         names = archive.namelist()
         bad = forbidden_members(names)
-        has_core = all(f"{TOP}/{required}" in names for required in ("veritas_gate/__main__.py", "veritas_gate/web/app.js", "install_veritas_startup.ps1", "launch_veritas_gate.pyw"))
+        has_core = all(f"{TOP}/{required}" in names for required in ("veritas_gate/__main__.py", "veritas_gate/web/app.js", "veritas_gate/installer/windows_installer.py", "install_veritas_startup.ps1", "launch_veritas_gate.pyw", *BATCH_FILES))
     return (not bad and has_core), bad, len(names)
 
 

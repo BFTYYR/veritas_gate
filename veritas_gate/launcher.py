@@ -1,13 +1,19 @@
 """Windows desktop launcher: starts the gate without a console window, guards against a second instance, opens the cockpit."""
 from __future__ import annotations
 
+import json
 import os
 import socket
+import subprocess
 import sys
+import time
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from veritas_gate.audit import aegis_seal, shadow_report
+from veritas_gate.installer import windows_installer as wi
 from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
 
 DEFAULT_PORT = 8787
@@ -84,3 +90,172 @@ def main(port: int = DEFAULT_PORT, *, pid_path: Path = PID_FILE, open_browser: C
     finally:
         pid_path.unlink(missing_ok=True)
     return 0
+
+
+# ---------------------------------------------------------------------------------------------- control-panel controller (no Tk here)
+STATE_RUNNING, STATE_STOPPED, STATE_ERROR = "RUNNING", "STOPPED", "ERROR"
+LOOPBACK = "127.0.0.1"
+REPORT_NAME = "veritas_shadow_risk_report.html"
+_ENV_KEEP = ("SYSTEMROOT", "SYSTEMDRIVE", "PATH", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA")  # no tokens, no API keys
+
+
+class LauncherError(ValueError):
+    """The request was refused or the proxy could not be started; the message holds no user data."""
+
+
+class VeritasLauncherController:
+    """Start / stop / query the local proxy and keep its settings. Pure stdlib, loopback only, never `shell=True`, testable without Tkinter."""
+
+    def __init__(self, install_dir: Path | None = None, *, popen: Callable[..., subprocess.Popen] = subprocess.Popen, python: str | None = None,
+                 start_timeout: float = 15.0) -> None:
+        self.install_dir = Path(install_dir) if install_dir else self._default_dir()
+        self._popen, self._python, self._timeout = popen, python or sys.executable, start_timeout
+        self._proc: subprocess.Popen | None = None
+        self._log = None
+        self.last_error: str | None = None
+
+    @staticmethod
+    def _default_dir() -> Path:
+        try:
+            return wi.default_install_dir()
+        except wi.InstallerError:
+            return Path.home() / ".veritas_gate"
+
+    @property
+    def config_path(self) -> Path:
+        return self.install_dir / wi.CONFIG_NAME
+
+    @property
+    def data_dir(self) -> Path:
+        return self.install_dir / "data"
+
+    @property
+    def app_root(self) -> Path:
+        installed = self.install_dir / "app"
+        return installed if (installed / "veritas_gate").is_dir() else Path(__file__).resolve().parents[1]
+
+    def load_config(self) -> dict:
+        defaults = {"mode": "audit-only", "profile": "default", "redaction_mode": "mask", "port": wi.DEFAULT_PORT}
+        try:
+            stored = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return defaults
+        merged = {**defaults, **{key: stored[key] for key in defaults if isinstance(stored, dict) and key in stored}}
+        try:
+            wi.validate_choices(merged["mode"], merged["profile"], merged["redaction_mode"], merged["port"])
+        except wi.InstallerError:
+            return defaults
+        return merged
+
+    def save_config(self, mode: str, profile: str, redaction_mode: str, port: int | None = None) -> dict:
+        """Validate, then write config.json atomically (other keys of the file are kept). Raises LauncherError, writes nothing on refusal."""
+        number = self.load_config()["port"] if port is None else port
+        try:
+            wi.validate_choices(mode, profile, redaction_mode, number)
+        except wi.InstallerError as exc:
+            raise LauncherError(str(exc)) from exc
+        try:
+            current = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = {}
+        if not isinstance(current, dict):
+            current = {}
+        current.update({"schema": wi.CONFIG_SCHEMA, "host": LOOPBACK, "port": number, "mode": mode, "profile": profile, "redaction_mode": redaction_mode})
+        wi.write_json_atomic(self.config_path, current)
+        return self.load_config()
+
+    def command(self) -> list[str]:
+        cfg = self.load_config()
+        return [self._python, "-B", "-m", "veritas_gate", "--ledger", str(self.data_dir / "ledger.db"), "serve", "--host", LOOPBACK, "--port", str(cfg["port"]),
+                "--mode", cfg["mode"], "--profile", cfg["profile"], "--redaction-mode", cfg["redaction_mode"], "--audit-db", str(self.data_dir / "audit_ledger.db")]
+
+    def _clean_env(self) -> dict[str, str]:
+        env = {key: os.environ[key] for key in _ENV_KEEP if key in os.environ}
+        env.update({"PYTHONPATH": str(self.app_root), "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"})
+        return env
+
+    def status(self) -> str:
+        if self._proc is None:
+            return STATE_ERROR if self.last_error else STATE_STOPPED
+        code = self._proc.poll()
+        if code is None:
+            return STATE_RUNNING
+        self.last_error = f"the proxy exited with code {code}" if code != 0 else None
+        self._release()
+        return STATE_ERROR if self.last_error else STATE_STOPPED
+
+    def _release(self) -> None:
+        self._proc = None
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
+    def start(self) -> str:
+        if self.status() == STATE_RUNNING:
+            return STATE_RUNNING
+        self.last_error = None
+        port = self.load_config()["port"]
+        if port_open(port, LOOPBACK):
+            self.last_error = f"port {port} is already in use"
+            raise LauncherError(self.last_error)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._log = (self.data_dir / "serve.log").open("ab")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self._proc = self._popen(self.command(), shell=False, cwd=str(self.app_root), env=self._clean_env(), stdin=subprocess.DEVNULL,
+                                     stdout=self._log, stderr=subprocess.STDOUT, creationflags=flags)
+        except OSError as exc:
+            self._release()
+            self.last_error = f"the proxy could not be started: {exc.strerror or 'OS error'}"
+            raise LauncherError(self.last_error) from exc
+        deadline = time.monotonic() + self._timeout
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                break
+            if port_open(port, LOOPBACK):
+                return STATE_RUNNING
+            time.sleep(0.1)
+        state = self.status()
+        if state == STATE_RUNNING:
+            self.stop()
+            self.last_error = "the proxy did not answer in time"
+        raise LauncherError(self.last_error or "the proxy stopped right after starting")
+
+    def stop(self) -> str:
+        """Stops only the process this controller started."""
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        self.last_error = None
+        self._release()
+        return STATE_STOPPED
+
+    def cockpit_url(self, host: str = LOOPBACK) -> str:
+        if host != LOOPBACK:
+            raise LauncherError("the cockpit is only reachable on 127.0.0.1")
+        return f"http://{LOOPBACK}:{self.load_config()['port']}/"
+
+    def open_cockpit(self, url: str | None = None, opener: Callable[[str], object] = webbrowser.open) -> str:
+        target = url or self.cockpit_url()
+        parts = urlsplit(target)
+        if parts.scheme != "http" or parts.hostname != LOOPBACK or parts.username or parts.password:
+            raise LauncherError("only a 127.0.0.1 cockpit address may be opened")
+        opener(target)
+        return target
+
+    def generate_report(self, out_dir: Path, days: int = 7) -> Path:
+        """One call: the sealed A4 shadow-AI risk report built from the counts in audit_ledger.db (no raw value exists there)."""
+        db = self.data_dir / "audit_ledger.db"
+        if not db.is_file():
+            raise LauncherError("no audit data yet: start the proxy in audit-only mode and use your AI tools first")
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 90:
+            raise LauncherError("days must be a whole number from 1 to 90")
+        target_dir = Path(out_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out, _seal = shadow_report.build(db, target_dir / REPORT_NAME, days=days, supply_chain=aegis_seal.verify_lock(None))
+        return out
