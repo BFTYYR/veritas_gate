@@ -1,4 +1,4 @@
-"""VERITAS-GATE command line: serve | sanitize | clipboard | clipboard-watch | setup-env | verify-chain | doctor | export-report | config-snippets | mcp-wrap."""
+"""VERITAS-GATE command line: serve | install | uninstall | sanitize | clipboard | clipboard-watch | setup-env | verify-chain | doctor | export-report | config-snippets | mcp-wrap."""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +22,7 @@ from veritas_gate.audit.audit_mode import AuditSink, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
+from veritas_gate.installer import windows_installer
 from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
 from veritas_gate.policy.profiles import EXIT_BAD_PROFILE, PROFILE_NAMES, ProfileError, get_profile
 from veritas_gate.policy.rules import PolicyError, PolicyRules
@@ -169,6 +170,38 @@ def cmd_setup_env(args: argparse.Namespace) -> int:
         print(json.dumps({**result, "action": action if not dry_run else "apply", "dry_run": dry_run}, ensure_ascii=False, indent=2))
     else:
         print(setup_env.render_text(result, dry_run=dry_run))
+    return EXIT_OK
+
+
+def _run_key_backend() -> windows_installer.RunKeyBackend:
+    return windows_installer.WindowsRunKey()
+
+
+def _emit_install(result: dict, args: argparse.Namespace, *, dry_run: bool) -> None:
+    print(json.dumps({**result, "dry_run": dry_run}, ensure_ascii=False, indent=2) if args.json else windows_installer.render_text(result, dry_run=dry_run))
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    try:
+        options = windows_installer.build_options(args.install_dir, args.mode, args.profile, args.redaction_mode, args.port, args.autostart)
+        backend = _run_key_backend() if (args.autostart and args.apply) else None
+        result = windows_installer.apply_install(options, backend) if args.apply else windows_installer.plan_install(options)
+    except (windows_installer.InstallerError, OSError) as exc:
+        print(f"install refused: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    _emit_install(result, args, dry_run=not args.apply)
+    return EXIT_OK
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    try:
+        install_dir = windows_installer.validate_install_dir(args.install_dir)
+        backend = _run_key_backend()
+        result = windows_installer.apply_uninstall(install_dir, backend, args.purge_data) if args.apply else windows_installer.plan_uninstall(install_dir, backend, args.purge_data)
+    except (windows_installer.InstallerError, OSError) as exc:
+        print(f"uninstall refused: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    _emit_install(result, args, dry_run=not args.apply)
     return EXIT_OK
 
 
@@ -404,6 +437,28 @@ def build_parser() -> argparse.ArgumentParser:
     env.add_argument("--backup-path", default=None, help="backup JSON (default ~/.veritas_gate/env_backup.json)")
     env.add_argument("--json", action="store_true")
     env.set_defaults(run=cmd_setup_env)
+
+    inst = sub.add_parser("install", help="per-user, zero-admin install of the audit pilot (dry run unless --apply)")
+    inst_go = inst.add_mutually_exclusive_group()
+    inst_go.add_argument("--dry-run", action="store_true", help="print the plan and write nothing (default)")
+    inst_go.add_argument("--apply", action="store_true", help="copy the program and write config.json")
+    inst.add_argument("--install-dir", default=None, help="default %%LOCALAPPDATA%%\\VeritasGate")
+    inst.add_argument("--mode", default="audit-only", help="audit-only (default) or enforce")
+    inst.add_argument("--profile", default="default", help=f"sector policy profile: {', '.join(PROFILE_NAMES)}")
+    inst.add_argument("--redaction-mode", default="mask", help="mask (default) or fpe")
+    inst.add_argument("--port", type=int, default=windows_installer.DEFAULT_PORT, help="loopback port (127.0.0.1 only)")
+    inst.add_argument("--autostart", action="store_true", help="start the control panel at logon (HKCU Run value, off by default)")
+    inst.add_argument("--json", action="store_true")
+    inst.set_defaults(run=cmd_install)
+
+    uninst = sub.add_parser("uninstall", help="remove the program files and the autostart value; your audit data is kept (dry run unless --apply)")
+    uninst_go = uninst.add_mutually_exclusive_group()
+    uninst_go.add_argument("--dry-run", action="store_true", help="print the plan and change nothing (default)")
+    uninst_go.add_argument("--apply", action="store_true")
+    uninst.add_argument("--install-dir", default=None)
+    uninst.add_argument("--purge-data", action="store_true", help="ALSO delete audit_ledger.db and generated reports (cannot be undone)")
+    uninst.add_argument("--json", action="store_true")
+    uninst.set_defaults(run=cmd_uninstall)
 
     rep = sub.add_parser("audit-report", help="one-click A4 Shadow-AI risk report (HTML) from the audit-only ledger; counts only")
     rep.add_argument("--db", default=None, help="audit ledger (default ~/.veritas_gate/audit_ledger.db)")
