@@ -105,7 +105,7 @@ class SessionVault:
 
     def _fake(self, kind: str, value: str, attempt: int) -> str:
         """Keyed, deterministic fake for the kinds fpe_bridge shapes (TR IBAN, TCKN, e-mail, phone); a random same-shape value for the rest."""
-        fake = fpe_bridge.format_preserving(self._key, kind, value, attempt)
+        fake = fpe_bridge.shaped(self._key, kind, value, attempt)
         return fake if fake is not None else _synthetic(kind, value)
 
     def token_for(self, kind: str, value: str) -> str:

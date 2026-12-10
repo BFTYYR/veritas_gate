@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 import re
+import secrets
 import statistics
 import time
 
@@ -142,3 +143,86 @@ def test_five_hundred_calls_stay_far_below_the_latency_budget():
         assert session.protect(kind, real) is not None
         samples.append((time.perf_counter() - started) * 1000)
     assert statistics.median(samples) < 2.0, statistics.median(samples)
+
+
+# ------------------------------------------------------------------------------------------------ v3.5: root cause of the rare inversion failure
+# Root cause: the old `format_preserving` skipped a candidate that shared a run of six digits with the value and returned the tweak-1
+# candidate, while the stateless `restore_digits` always assumed tweak 0. About 0.06 % of IBANs and 0.1 % of phones therefore decoded to
+# another value, and two values could even share one fake. The primitive is now a pure permutation (always exact) and the run rule moved
+# to `shaped`, which the session map backs up.
+def _phone_variants(rng: random.Random) -> list[str]:
+    digits = "5" + "".join(rng.choice("0123456789") for _ in range(9))
+    return [f"+90 {digits[:3]} {digits[3:6]} {digits[6:8]} {digits[8:]}", f"0{digits[:3]} {digits[3:6]} {digits[6:8]} {digits[8:]}",
+            f"0{digits}", f"+90{digits}", f"+90 ({digits[:3]}) {digits[3:6]}-{digits[6:8]}-{digits[8:]}", f"+90.{digits[:3]}.{digits[3:]}"]
+
+
+def _tckn_from(body: str) -> str:
+    d = [int(c) for c in body]
+    tenth = ((d[0] + d[2] + d[4] + d[6] + d[8]) * 7 - (d[1] + d[3] + d[5] + d[7])) % 10
+    return body + str(tenth) + str((sum(d) + tenth) % 10)
+
+
+def _iban_from(body: str) -> str:
+    return "TR" + fpe_bridge._iban_check(body, "TR") + body
+
+
+EDGE_VALUES = [
+    ("IBAN", _iban_from("0" * 22)), ("IBAN", _iban_from("9" * 22)), ("IBAN", _iban_from("0" * 21 + "1")), ("IBAN", _iban_from("1" + "0" * 21)),
+    ("IBAN", _iban_from("00061" + "0" * 17)), ("IBAN", "TR33 0006 1005 1978 6457 8413 26"),
+    ("TCKN", _tckn_from("100000000")), ("TCKN", _tckn_from("999999999")), ("TCKN", _tckn_from("123456789")), ("TCKN", _tckn_from("900000000")),
+    ("PHONE", "+90 500 000 00 00"), ("PHONE", "+90 599 999 99 99"), ("PHONE", "05000000000"), ("PHONE", "+1 202 555 0100"),
+]
+
+
+def test_ten_thousand_random_keys_invert_exactly_for_iban_tckn_and_every_phone_layout():
+    rng = random.Random(10_000)
+    failures: list[str] = []
+    checked = 0
+    for index in range(10_000):
+        key = secrets.token_bytes(32)
+        values = [("IBAN", _iban_from("".join(rng.choice("0123456789") for _ in range(22)))),
+                  ("TCKN", _tckn_from(str(rng.randint(1, 9)) + "".join(rng.choice("0123456789") for _ in range(8)))),
+                  ("PHONE", _phone_variants(rng)[index % 6])]
+        if index < len(EDGE_VALUES):
+            values.append(EDGE_VALUES[index])
+        for kind, real in values:
+            fake = fpe_bridge.format_preserving(key, kind, real)
+            checked += 1
+            ok = fake is not None and fpe_bridge.restore_digits(key, kind, fake) == real
+            ok = ok and [c.isdigit() for c in fake] == [c.isdigit() for c in real]
+            ok = ok and (kind != "IBAN" or iban_valid(fake)) and (kind != "TCKN" or tckn_valid(fake))
+            if not ok:
+                failures.append(f"{kind}:{index}")
+    assert failures == [] and checked >= 30_000
+
+
+def test_the_session_level_fake_never_shares_a_six_digit_run_and_restores_exactly_for_ten_thousand_keys():
+    rng = random.Random(10_001)
+    for index in range(10_000):
+        key = secrets.token_bytes(32)
+        session = FpeSession(key=key)
+        for kind, real in (("IBAN", _iban_from("".join(rng.choice("0123456789") for _ in range(22)))),
+                           ("TCKN", _tckn_from(str(rng.randint(1, 9)) + "".join(rng.choice("0123456789") for _ in range(8)))),
+                           ("PHONE", _phone_variants(rng)[index % 6])):
+            fake = session.protect(kind, real)
+            assert fake is not None and fake != real and not fpe_bridge.shares_run(digits_only(real), digits_only(fake)), (kind, index)
+            assert session.real_value(fake) == real and session.restore_text(f"[{fake}]") == f"[{real}]"
+            assert any(fpe_bridge.restore_digits(key, kind, fake, t) == real for t in range(64)), (kind, index)  # key + tweak alone invert it
+
+
+def test_the_exact_old_failure_is_reproduced_and_now_exact():
+    """Find, deterministically, an IBAN whose tweak-0 candidate shares a six-digit run (the case the old code mis-decoded)."""
+    finder = random.Random(35)
+    for _ in range(200_000):
+        key = finder.randbytes(32)
+        real = _iban_from("".join(finder.choice("0123456789") for _ in range(22)))
+        first = fpe_bridge.format_preserving(key, "IBAN", real)
+        if fpe_bridge.shares_run(digits_only(real), digits_only(first)):
+            break
+    else:
+        raise AssertionError("no rejected candidate found")
+    assert fpe_bridge.restore_digits(key, "IBAN", first) == real  # the pure primitive is exact even for the awkward value
+    fake = fpe_bridge.shaped(key, "IBAN", real)
+    assert fake != first and not fpe_bridge.shares_run(digits_only(real), digits_only(fake)) and iban_valid(fake)
+    assert any(fpe_bridge.restore_digits(key, "IBAN", fake, t) == real for t in range(1, 64))
+    assert FpeSession(key=key).protect("IBAN", real) == fake

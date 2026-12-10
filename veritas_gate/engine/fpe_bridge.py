@@ -158,21 +158,34 @@ def _fake_reference(key: bytes, value: str, tweak: int) -> str | None:
 _BUILDERS = {"IBAN": _fake_iban, "TCKN": _fake_tckn, "EMAIL": _fake_email, "PHONE": _fake_phone, "AMOUNT": _fake_amount, "REF": _fake_reference}
 
 
-def format_preserving(key: bytes, kind: str, value: str, attempt: int = 0) -> str | None:
-    """The fake value for (key, kind, value), or None when this module does not shape that kind/value.
+def format_preserving(key: bytes, kind: str, value: str, tweak: int = 0) -> str | None:
+    """The single keyed candidate for (key, kind, value, tweak), or None when this module does not shape that kind/value.
 
-    `attempt` > 0 picks the next candidate; a candidate equal to the real value, or sharing a run of six digits with it, is skipped.
+    For IBAN, TCKN and PHONE this is a pure keyed permutation of the value's digits (plus the recomputed checksum), so for one key and
+    one tweak it is a bijection: `restore_digits(key, kind, fake, tweak)` returns the value exactly, for every valid value, always.
+    Nothing here is rejected or skipped: skipping a candidate would make the map depend on the value, and two values could then
+    share one fake that no stateless inverse can tell apart. The "no shared digit run" rule lives in `shaped`, which records the tweak
+    it used in the session map.
     """
     build = _BUILDERS.get(kind)
     if build is None:
         return None
     value = fold_text(value)  # look-alike digits and spaces are shaped like their ASCII twin; never a ValueError from the permutation
-    real_digits = re.sub(r"\D", "", value)
+    return build(key, value, tweak)
+
+
+def shaped(key: bytes, kind: str, value: str, attempt: int = 0) -> str | None:
+    """Like `format_preserving`, but the candidate may neither equal the value nor share a run of six digits with it.
+
+    Tries tweak `attempt`, `attempt + 1`, ...; the winning tweak is the caller's to remember (the session map stores the pair), which is
+    what keeps the restore exact.
+    """
+    real_digits = re.sub(r"\D", "", fold_text(value))
     for tweak in range(attempt, attempt + _MAX_ATTEMPTS):
-        fake = build(key, value, tweak)
+        fake = format_preserving(key, kind, value, tweak)
         if fake is None:
             return None
-        if fake != value and not shares_run(re.sub(r"\D", "", fake), real_digits):
+        if fake != fold_text(value) and not shares_run(re.sub(r"\D", "", fake), real_digits):
             return fake
     return None
 
@@ -211,7 +224,7 @@ class FpeSession:
             return known
         attempt = 0
         while attempt < _MAX_ATTEMPTS:
-            fake = format_preserving(self.key, kind, value, attempt)
+            fake = shaped(self.key, kind, value, attempt)
             if fake is None:
                 return None
             if fake not in self._reverse:
