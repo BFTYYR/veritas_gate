@@ -21,7 +21,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 
-from veritas_gate.engine.detectors import iban_valid, tckn_valid
+from veritas_gate.engine.detectors import fold_text, iban_valid, tckn_valid
 
 ROUNDS = 10
 MIN_SHARED_RUN = 6
@@ -104,11 +104,17 @@ def _fake_email(key: bytes, value: str, tweak: int) -> str | None:
     return f"anon_{tag}@redacted.local"
 
 
+def _phone_keep(digits: str) -> int:
+    """Leading digits that stay: the country code, plus the mobile 5 of a Turkish +90 number (so the fake still looks like a mobile)."""
+    return 3 if digits.startswith("905") and len(digits) >= 10 else 2
+
+
 def _fake_phone(key: bytes, value: str, tweak: int) -> str | None:
     digits = re.sub(r"\D", "", value)
     if len(digits) < 8:
         return None
-    fresh = digits[:2] + feistel_digits(key, digits[2:], tweak)
+    keep = _phone_keep(digits)
+    fresh = digits[:keep] + feistel_digits(key, digits[keep:], tweak)
     return _lay_over(value, fresh, str.isdigit)
 
 
@@ -160,6 +166,7 @@ def format_preserving(key: bytes, kind: str, value: str, attempt: int = 0) -> st
     build = _BUILDERS.get(kind)
     if build is None:
         return None
+    value = fold_text(value)  # look-alike digits and spaces are shaped like their ASCII twin; never a ValueError from the permutation
     real_digits = re.sub(r"\D", "", value)
     for tweak in range(attempt, attempt + _MAX_ATTEMPTS):
         fake = build(key, value, tweak)
@@ -184,7 +191,8 @@ def restore_digits(key: bytes, kind: str, fake: str, tweak: int = 0) -> str | No
     if kind == "PHONE":
         digits = re.sub(r"\D", "", fake)
         if len(digits) >= 8:
-            return _lay_over(fake, digits[:2] + feistel_digits(key, digits[2:], tweak, decrypt=True), str.isdigit)
+            keep = _phone_keep(digits)
+            return _lay_over(fake, digits[:keep] + feistel_digits(key, digits[keep:], tweak, decrypt=True), str.isdigit)
     return None
 
 

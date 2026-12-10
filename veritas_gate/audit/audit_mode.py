@@ -50,8 +50,11 @@ CREATE TABLE IF NOT EXISTS audit_events (
     fingerprint_8 TEXT NOT NULL,
     severity TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS audit_events_ts ON audit_events (ts_utc)
+CREATE INDEX IF NOT EXISTS audit_events_ts ON audit_events (ts_utc);
+CREATE TABLE IF NOT EXISTS audit_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0)
 """
+META_KEYS = ("received_events", "written_events", "dropped_events")
+_PERSIST = object()  # queue marker: write the pending telemetry counters now
 
 
 def default_audit_path() -> Path:
@@ -68,6 +71,26 @@ def exposure_score(counts_by_severity: dict[str, int]) -> int:
     """0..100, integer only: 100 * weighted / (weighted + SCORE_HALF_POINT)."""
     weighted = sum(WEIGHT[sev] * n for sev, n in counts_by_severity.items() if sev in WEIGHT)
     return 100 * weighted // (weighted + SCORE_HALF_POINT)
+
+
+def completeness_pct(received: int, written: int) -> int:
+    """Share of received events that were really scanned and recorded, whole percent rounded down (so one lost event never shows 100)."""
+    return 100 if received <= 0 else max(0, min(100, 100 * written // received))
+
+
+def _read_meta(db_path: Path | str) -> dict[str, int]:
+    """The persisted telemetry counters (zeros for a database written before v3.4)."""
+    counters = dict.fromkeys(META_KEYS, 0)
+    if not Path(db_path).is_file():
+        return counters
+    conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=5)
+    try:
+        counters.update({key: int(value) for key, value in conn.execute("SELECT key, value FROM audit_meta") if key in counters})
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        conn.close()
+    return counters
 
 
 def score_label(score: int) -> str:
@@ -101,12 +124,14 @@ class Observation:
 class AuditSink:
     """Queue in front, one writer thread behind. `observe` never blocks and never raises into the request path."""
 
-    def __init__(self, path: Path | str | None = None, rules: PolicyLike | None = None) -> None:
+    def __init__(self, path: Path | str | None = None, rules: PolicyLike | None = None, queue_limit: int = _QUEUE_LIMIT) -> None:
         self.path = Path(path) if path else default_audit_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._rules = rules
         self._salt = secrets.token_bytes(16)  # RAM only: fingerprints cannot be recomputed after the process ends
-        self._queue: queue.Queue[Observation | None] = queue.Queue(maxsize=_QUEUE_LIMIT)
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=queue_limit)
+        self._lock = threading.Lock()
+        self._pending = dict.fromkeys(META_KEYS, 0)  # telemetry deltas not yet in the database
         self.dropped = 0
         self.write_errors = 0
         self._conn = self._open()
@@ -120,20 +145,72 @@ class AuditSink:
         conn.execute("PRAGMA synchronous=NORMAL")
         for statement in _SCHEMA.split(";"):
             conn.execute(statement)
+        for key in META_KEYS:
+            conn.execute("INSERT OR IGNORE INTO audit_meta (key, value) VALUES (?, 0)", (key,))
         return conn
 
     def observe(self, body: Any, app_name: str | None, target_host: str | None) -> bool:
         """Queue a request body for scanning. False when the queue is full (counted in `dropped`); the request goes on either way."""
+        with self._lock:
+            self._pending["received_events"] += 1
         try:
             self._queue.put_nowait(Observation(body, clean_label(app_name), clean_label(target_host)))
         except queue.Full:
-            self.dropped += 1
+            with self._lock:
+                self.dropped += 1
+                self._pending["dropped_events"] += 1
             return False
         return True
 
     def flush(self) -> None:
-        """Wait until everything queued so far has been written."""
+        """Wait until everything queued so far, and the telemetry counters, have been written."""
+        self._queue.put(_PERSIST)
         self._queue.join()
+
+    def _take_pending(self) -> dict[str, int]:
+        with self._lock:
+            taken, self._pending = self._pending, dict.fromkeys(META_KEYS, 0)
+        return taken
+
+    def _give_back(self, delta: dict[str, int]) -> None:
+        """Counters that could not be written stay pending (the 'written' counter is only ever added together with its event rows)."""
+        with self._lock:
+            for key in ("received_events", "dropped_events"):
+                self._pending[key] += delta[key]
+
+    def _apply_meta(self, delta: dict[str, int]) -> None:
+        for key, amount in delta.items():
+            if amount:
+                self._conn.execute("UPDATE audit_meta SET value = value + ? WHERE key = ?", (amount, key))
+
+    def _persist_meta(self) -> None:
+        delta = self._take_pending()
+        if not any(delta.values()):
+            return
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._apply_meta(delta)
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+        except sqlite3.Error:
+            self.write_errors += 1
+            self._give_back(delta)
+
+    def _lose(self, count: int) -> None:
+        """An event that was received but could not be recorded is a dropped event, never a silent one."""
+        with self._lock:
+            self._pending["dropped_events"] += count
+        self._persist_meta()
+
+    def telemetry(self) -> dict[str, int]:
+        """Lifetime counters of this ledger (database plus what is still pending in RAM) and the integer completeness percentage."""
+        stored = _read_meta(self.path)
+        with self._lock:
+            counters = {key: stored[key] + self._pending[key] for key in META_KEYS}
+        return {**counters, "telemetry_completeness_pct": completeness_pct(counters["received_events"], counters["written_events"])}
 
     def _fingerprint(self, kind: str, value: str) -> str:
         return hmac.new(self._salt, f"{kind}\x00{value}".encode(), hashlib.sha256).hexdigest()[:8]
@@ -143,35 +220,44 @@ class AuditSink:
             item = self._queue.get()
             try:
                 if item is None:
+                    self._persist_meta()
                     return
+                if item is _PERSIST:
+                    self._persist_meta()
+                    continue
                 self._write(item)
             except (sqlite3.Error, RecursionError, ValueError):
                 self.write_errors += 1
+                self._lose(1)
             finally:
                 self._queue.task_done()
 
     def _write(self, item: Observation) -> None:
         found: list = []
         _walk(item.body, self._rules, found)
-        if not found:
-            return
         tally: dict[tuple[str, str], int] = {}
         for detection in found:
             key = (detection.kind, self._fingerprint(detection.kind, detection.value))
             tally[key] = tally.get(key, 0) + 1
         stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         rows = [(stamp, item.app_name, item.target_host, kind, count, fingerprint, SEVERITY.get(kind, "medium")) for (kind, fingerprint), count in sorted(tally.items())]
+        delta = self._take_pending()
+        delta["written_events"] += 1  # scanned and recorded (a body without findings is a complete observation too), in the same transaction as its rows
         self._conn.execute("BEGIN IMMEDIATE")
         try:
-            self._conn.executemany("INSERT INTO audit_events (ts_utc, app_name, target_host, entity_type, count, fingerprint_8, severity) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+            if rows:
+                self._conn.executemany("INSERT INTO audit_events (ts_utc, app_name, target_host, entity_type, count, fingerprint_8, severity) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+            self._apply_meta(delta)
             self._conn.execute("COMMIT")
         except BaseException:
             self._conn.execute("ROLLBACK")
+            self._give_back(delta)
             raise
 
     def status(self) -> dict:
         """Counts only: what the cockpit card shows."""
-        return {"db": self.path.name, "queued": self._queue.qsize(), "dropped": self.dropped, "write_errors": self.write_errors, **window_summary(self.path, days=7)["totals"]}
+        return {"db": self.path.name, "queued": self._queue.qsize(), "dropped": self.dropped, "write_errors": self.write_errors, **self.telemetry(),
+                **window_summary(self.path, days=7)["totals"]}
 
     def close(self) -> None:
         self._queue.put(None)
@@ -218,7 +304,10 @@ def window_summary(db_path: Path | str, days: int = 7, now: datetime | None = No
     app_rows.sort(key=lambda row: (-row["score"], -row["total"], row["app"]))
     categories = [{"name": name, "count": sum(by_entity.get(kind, 0) for kind in kinds)} for name, kinds in CATEGORIES.items()]
     score = exposure_score(by_severity)
-    return {"days": days, "since": since, "until": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    meta = _read_meta(db_path)
+    telemetry = {"received": meta["received_events"], "written": meta["written_events"], "dropped": meta["dropped_events"],
+                 "completeness_pct": completeness_pct(meta["received_events"], meta["written_events"])}
+    return {"days": days, "since": since, "until": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "telemetry": telemetry,
             "totals": {"events": len(rows), "leaks": sum(by_entity.values()), "distinct_values": len(unique), "score": score, "score_label": score_label(score)},
             "by_entity": dict(_rank(by_entity)), "by_severity": {sev: by_severity.get(sev, 0) for sev in SEVERITY_ORDER},
             "by_host": dict(_rank(hosts)), "apps": app_rows, "categories": categories}

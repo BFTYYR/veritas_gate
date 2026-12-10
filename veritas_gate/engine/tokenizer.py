@@ -17,6 +17,8 @@ from typing import Any
 
 from veritas_gate.engine import fpe_bridge
 from veritas_gate.engine.detectors import HIGH_RISK_KINDS, Detection, PolicyLike, detect
+from veritas_gate.engine.stream_detokenizer import StreamDetokenizer as StreamDetokenizer
+from veritas_gate.engine.stream_detokenizer import TokenIndex, scan_tokens
 
 TOKEN_MODES = ("token", "fpe")
 _DIGITS = "0123456789"
@@ -255,55 +257,11 @@ def scan_json(value: Any, counts: dict[str, int] | None = None, rules: PolicyLik
 
 def _scan(buffer: str, tokens: Iterable[str], vault: SessionVault, final: bool, json_escape: bool = False) -> tuple[str, str]:
     """Replace whole tokens; hold back (not emit) a trailing fragment that could still grow into a token."""
-    ordered = sorted(tokens, key=len, reverse=True)
-    if not ordered:
-        return buffer, ""
-    first = {token[0] for token in ordered}
-    out, i, n = [], 0, len(buffer)
-    while i < n:
-        if buffer[i] in first:
-            hit = next((t for t in ordered if buffer.startswith(t, i)), None)
-            if hit is not None:
-                real = vault.real_value(hit) or hit
-                out.append(json.dumps(real, ensure_ascii=False)[1:-1] if json_escape else real)
-                i += len(hit)
-                continue
-            if not final:
-                tail = buffer[i:]
-                if any(t.startswith(tail) and len(t) > len(tail) for t in ordered):
-                    return "".join(out), tail
-        out.append(buffer[i])
-        i += 1
-    return "".join(out), ""
+    return scan_tokens(buffer, TokenIndex(tokens), final, vault.real_value, json_escape)
 
 
 def detokenize_text(text: str, vault: SessionVault) -> str:
     return _scan(text, vault.tokens, vault, final=True)[0]
-
-
-class StreamDetokenizer:
-    """Feed chunks as they arrive; `feed` returns text that is safe to emit now, `flush` returns what is still held.
-
-    json_escape=True is for fragments of a JSON string (streamed tool-call arguments): a restored value is escaped
-    with json.dumps (quotes, backslashes, newlines) so the re-assembled document is still valid JSON.
-    """
-
-    def __init__(self, vault: SessionVault, json_escape: bool = False) -> None:
-        self._vault = vault
-        self._held = ""
-        self._json_escape = json_escape
-
-    def feed(self, chunk: str) -> str:
-        emitted, self._held = _scan(self._held + chunk, self._vault.tokens, self._vault, final=False, json_escape=self._json_escape)
-        return emitted
-
-    def flush(self) -> str:
-        rest, self._held = self._held, ""
-        return _scan(rest, self._vault.tokens, self._vault, final=True, json_escape=self._json_escape)[0]
-
-    @property
-    def pending(self) -> bool:
-        return bool(self._held)
 
 
 def detokenize_json(value: Any, vault: SessionVault) -> Any:

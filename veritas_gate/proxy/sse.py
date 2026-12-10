@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any
 
 from veritas_gate.engine.exfil_guard import ExfilStreamFilter
@@ -33,18 +34,29 @@ def _slots(obj: Any) -> list[tuple[str, Path]]:
     if not isinstance(obj, dict):
         return found
     for index, choice in enumerate(obj.get("choices") or []):
+        if isinstance(choice, dict) and isinstance(choice.get("text"), str):  # legacy completions
+            found.append((f"c{index}.x", ("choices", index, "text")))
         delta = choice.get("delta") if isinstance(choice, dict) else None
         if not isinstance(delta, dict):
             continue
         if isinstance(delta.get("content"), str):
             found.append((f"c{index}", ("choices", index, "delta", "content")))
+        if isinstance(delta.get("reasoning_content"), str):
+            found.append((f"c{index}.r", ("choices", index, "delta", "reasoning_content")))
         for call_index, call in enumerate(delta.get("tool_calls") or []):
             if isinstance(call, dict) and isinstance((call.get("function") or {}).get("arguments"), str):
                 found.append((f"c{index}.t{call_index}", ("choices", index, "delta", "tool_calls", call_index, "function", "arguments")))
+    for cand_index, candidate in enumerate(obj.get("candidates") or []):  # Gemini
+        content = candidate.get("content") if isinstance(candidate, dict) else None
+        for part_index, part in enumerate((content.get("parts") if isinstance(content, dict) else None) or []):
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                found.append((f"g{cand_index}.{part_index}", ("candidates", cand_index, "content", "parts", part_index, "text")))
     kind = obj.get("type")
     delta = obj.get("delta")
+    if kind is None and isinstance(delta, str):  # bare {"delta": "..."} frames
+        found.append(("d0", ("delta",)))
     if kind == "content_block_delta" and isinstance(delta, dict):
-        for field in ("text", "partial_json"):
+        for field in ("text", "partial_json", "thinking"):
             if isinstance(delta.get(field), str):
                 found.append((f"b{obj.get('index', 0)}.{field}", ("delta", field)))
     if isinstance(kind, str) and kind.startswith("response.") and kind.endswith(".delta") and isinstance(delta, str):
@@ -64,12 +76,13 @@ def _terminal_prefixes(obj: Any, data: str) -> list[str] | None:
     if kind in ("message_stop", "response.completed", "response.output_text.done", "response.function_call_arguments.done"):
         return [""]
     done = [f"c{i}" for i, c in enumerate(obj.get("choices") or []) if isinstance(c, dict) and c.get("finish_reason")]
+    done += [f"g{i}." for i, c in enumerate(obj.get("candidates") or []) if isinstance(c, dict) and c.get("finishReason")]
     return done or None
 
 
 def is_json_channel(key: str) -> bool:
     """Channels that carry fragments of a JSON string (tool-call arguments), as opposed to prose."""
-    return ".t" in key or key.endswith(".partial_json") or "function_call_arguments" in key
+    return re.search(r"\.t\d+$", key) is not None or key.endswith(".partial_json") or "function_call_arguments" in key
 
 
 class _Channel:
@@ -107,7 +120,13 @@ class SSEDetokenizer:
 
     # -- public -----------------------------------------------------------------
     def feed(self, chunk: bytes | str) -> list[bytes]:
-        self._text = (self._text + (chunk.decode("utf-8", "replace") if isinstance(chunk, bytes) else chunk)).replace("\r\n", "\n")
+        merged = self._text + (chunk.decode("utf-8", "replace") if isinstance(chunk, bytes) else chunk)
+        # SSE lines end in CRLF, LF or a lone CR. A trailing CR right after a line break closes an event; any other trailing CR may be the
+        # first half of a CRLF, so it waits for the next chunk.
+        hold = merged.endswith("\r") and not (len(merged) > 1 and merged[-2] in "\r\n")
+        if hold:
+            merged = merged[:-1]
+        self._text = merged.replace("\r\n", "\n").replace("\r", "\n") + ("\r" if hold else "")
         out: list[bytes] = []
         while "\n\n" in self._text:
             block, self._text = self._text.split("\n\n", 1)
@@ -116,6 +135,7 @@ class SSEDetokenizer:
 
     def finish(self) -> list[bytes]:
         out: list[bytes] = []
+        self._text = self._text.replace("\r", "\n")
         if self._text.strip():
             out.extend(self._event(self._text))
         self._text = ""

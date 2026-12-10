@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -27,6 +28,28 @@ class Detection:
 
 class PolicyLike(Protocol):
     def find(self, text: str) -> list[Detection]: ...
+
+
+def fold_text(text: str) -> str:
+    """Character-for-character fold so look-alike forms are validated like their ASCII twin (offsets never move).
+
+    Any Unicode decimal digit (fullwidth, Arabic-Indic, ...) becomes its ASCII digit, any non-ASCII space (NBSP, thin, narrow, ideographic)
+    becomes a plain space, and a character whose NFKC form is one ASCII character (fullwidth letters, "@") becomes that character.
+    """
+    if text.isascii():
+        return text
+    out = []
+    for ch in text:
+        if ch.isascii():
+            out.append(ch)
+        elif ch.isdecimal():
+            out.append(str(unicodedata.decimal(ch)))
+        elif ch.isspace():
+            out.append(" ")
+        else:
+            folded = unicodedata.normalize("NFKC", ch)
+            out.append(folded if len(folded) == 1 and folded.isascii() else ch)
+    return "".join(out)
 
 
 # ---------------------------------------------------------------- validators
@@ -131,7 +154,13 @@ def _card_ok(candidate: str) -> bool:
 
 
 def detect(text: str, rules: PolicyLike | None = None) -> list[Detection]:
-    """All accepted, non-overlapping detections in text order (higher priority wins an overlap)."""
+    """All accepted, non-overlapping detections in text order (higher priority wins an overlap).
+
+    Matching runs on a folded copy (see `fold_text`), so a fullwidth or Arabic-Indic TCKN or an IBAN grouped with no-break spaces is caught
+    like its ASCII twin; each detection's value is the folded (ASCII) form of the span, and offsets always refer to the original text.
+    """
+    original = text
+    text = fold_text(text)
     raw: list[Detection] = []
     for match in _RE_PEM.finditer(text):
         raw.append(Detection("PEM", match.start(), match.end(), match.group(0)))
@@ -148,7 +177,7 @@ def detect(text: str, rules: PolicyLike | None = None) -> list[Detection]:
     raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))
 
     if rules is not None:
-        raw.extend(rules.find(text))
+        raw.extend(rules.find(original))
     raw.sort(key=lambda d: (-PRIORITY[d.kind], -(d.end - d.start), d.start))
     chosen: list[Detection] = []
     for item in raw:

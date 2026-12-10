@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -14,6 +16,7 @@ import secrets
 import socket
 import sqlite3
 import ssl
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
@@ -317,7 +320,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             if origin and urlsplit(origin).hostname not in LOOPBACK_NAMES:
                 self._error(403, "bad_origin", "cross-site requests are not accepted")
                 return False
-            if api and config.token and self.headers.get(TOKEN_HEADER) != config.token:
+            if api and config.token and not _token_ok(self.headers.get(TOKEN_HEADER), config.token):
                 self._error(401, "unauthorized", f"missing or wrong {TOKEN_HEADER}")
                 return False
             return True
@@ -338,7 +341,24 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 return None
 
         # -- routes --------------------------------------------------------------
+        def _guarded(self, route: Callable[[], None]) -> None:
+            """Last line of defence: an unexpected failure becomes one fixed 500, never a value, a message or a traceback."""
+            try:
+                route()
+            except Exception:  # noqa: BLE001 - boundary on purpose: the cause may hold a value the user typed
+                app.access_log.append("internal_error")
+                if getattr(self, "_streaming", False):
+                    return  # the status line is gone; closing the connection is all that is left
+                with contextlib.suppress(OSError):
+                    self._error(500, "internal_error", "an internal error occurred; nothing about its cause is shown")
+
         def do_GET(self):
+            self._guarded(self._route_get)
+
+        def do_POST(self):
+            self._guarded(self._route_post)
+
+        def _route_get(self):
             path = urlsplit(self.path).path
             asset = cockpit.asset(path)
             if asset is not None:
@@ -402,8 +422,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             else:
                 self._error(404, "not_found", "unknown path")
 
-        def do_POST(self):
-            path = urlsplit(self.path).path
+        def _route_post(self):
+            path =urlsplit(self.path).path
             if not self._local_guard(api=True):
                 return
             if path in PROVIDER_ROUTES:
@@ -587,6 +607,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
 
         def _stream(self, upstream: http.client.HTTPResponse, content_type: str, vault: SessionVault, exfil_mode: str) -> tuple[float, int, bool]:
             """Relay the SSE stream, restoring tokens live and neutralising beacons; returns (gate milliseconds, beacons, cut short?)."""
+            self._streaming = True
             self.send_response(upstream.status)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
@@ -617,9 +638,21 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class _QuietServer(ThreadingHTTPServer):
+    """A crashed handler is reported as one fixed line: the default prints the traceback, and with it the exception message, to stderr."""
+
+    def handle_error(self, request, client_address) -> None:
+        sys.stderr.write("veritas-gate: a request handler failed (details withheld)\n")
+
+
+def _token_ok(given: str | None, expected: str) -> bool:
+    """Constant-time comparison of the local API token (bytes, so a non-ASCII header can neither crash nor leak timing)."""
+    return hmac.compare_digest((given or "").encode("utf-8", "surrogateescape"), expected.encode("utf-8"))
+
+
 def create_server(config: ProxyConfig) -> tuple[ThreadingHTTPServer, ProxyApp]:
     app = ProxyApp(config)
-    server = ThreadingHTTPServer((config.host, config.port), make_handler(app))
+    server = _QuietServer((config.host, config.port), make_handler(app))
     server.daemon_threads = True
     return server, app
 

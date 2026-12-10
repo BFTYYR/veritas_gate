@@ -79,3 +79,6 @@ textarea { width: 100%; background: var(--panel); color: var(--text); border: 1p
 @media (prefers-reduced-motion: no-preference) {
   .drop { transition: border-color 260ms cubic-bezier(0.22, 1, 0.36, 1), background-color 260ms cubic-bezier(0.22, 1, 0.36, 1); }
 }
+
+.warn { display: inline-block; padding: 1px 8px; border: 1px solid #b26a00; border-radius: 4px; background: #fff3d6; color: #6b3f00; font-weight: 600; }
+.warn[hidden] { display: none; }

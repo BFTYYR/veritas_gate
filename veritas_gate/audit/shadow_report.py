@@ -41,6 +41,8 @@ th, td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: lef
 td.num, th.num { text-align: right; white-space: nowrap; }
 thead th { border-bottom: 1px solid var(--text); font-weight: 700; }
 progress { width: 100%; min-width: 60px; height: 10px; }
+.telemetry { margin: 10px 0 0; font-size: .85rem; }
+.warn { display: inline-block; margin-left: 6px; padding: 1px 8px; border: 1px solid #b26a00; border-radius: 4px; background: #fff3d6; color: #6b3f00; font-weight: 600; }
 .cta { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
 .btn { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-weight: 600; text-decoration: none; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -95,6 +97,15 @@ def _app_rows(summary: dict) -> str:
     return "".join(out)
 
 
+def _telemetry_line(summary: dict) -> str:
+    """Telemetry integrity: how many observed requests were really scanned. Any drop turns the line into a visible warning."""
+    meta = summary["telemetry"]
+    line = f'Telemetri bütünlüğü: <b>%{meta["completeness_pct"]}</b> · {meta["written"]}/{meta["received"]} olay işlendi.'
+    if meta["dropped"] > 0:
+        line += f' <span class="warn">Uyarı: {meta["dropped"]} olay düştü; sayılar eksik olabilir.</span>'
+    return f'<p class="telemetry">{line}</p>'
+
+
 def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, str]:
     """(HTML, seal). `generated_at` only labels the page; the seal covers the summary."""
     stamp = (generated_at or datetime.now(UTC)).strftime("%d.%m.%Y %H:%M UTC")
@@ -121,6 +132,7 @@ def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, st
 <li><b>{len(summary["apps"])}</b><span>uygulama</span></li>
 <li><b>{totals["score"]}/100</b><span>maruziyet skoru: {_esc(totals["score_label"])}</span></li>
 </ul>
+{_telemetry_line(summary)}
 <p class="cta"><a class="btn" href="#gecis">Önerilen geçiş planına git</a></p>
 <h2>Yönetici özeti</h2>
 <p class="lead">{totals["leaks"]} hassas değer {len(summary["by_host"])} yapay zekâ hedefine gitmeye çalıştı. En riskli üç uygulama: {top}. Skor 0–100 arasıdır ve ağırlıklı sayımdan tamsayı hesapla çıkar: kritik ×10, yüksek ×6, orta ×3, düşük ×1.</p>

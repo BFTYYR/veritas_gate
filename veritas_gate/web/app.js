@@ -150,6 +150,10 @@
       $("audit-redaction").textContent = body.redaction_mode;
       $("audit-leaks").textContent = String(audit ? audit.leaks : 0);
       $("audit-score").textContent = String(audit ? audit.score : 0);
+      $("audit-telemetry").textContent = "%" + String(body.telemetry_completeness_pct === undefined ? 100 : body.telemetry_completeness_pct);
+      const lost = body.dropped_events || 0;
+      $("audit-telemetry-warn").hidden = lost === 0;
+      $("audit-telemetry-warn").textContent = lost === 0 ? "" : "Uyarı: " + lost + " olay düştü";
       $("audit-note").textContent = audit
         ? "Son 7 gün: " + audit.events + " kayıt, " + audit.distinct_values + " farklı değer · skor: " + audit.score_label
         : "Denetim kapalı: serve --mode audit-only ile başlatın.";
