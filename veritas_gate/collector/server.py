@@ -73,6 +73,7 @@ class CollectorApp:
         self.token = token
         self.store = FleetStore(db_path)
         self.limiter = limiter or FailureLimiter()
+        self.access_log: deque[str] = deque(maxlen=200)
 
 
 def make_handler(app: CollectorApp) -> type[BaseHTTPRequestHandler]:
@@ -80,8 +81,8 @@ def make_handler(app: CollectorApp) -> type[BaseHTTPRequestHandler]:
         protocol_version = "HTTP/1.0"
         server_version = "VeritasCollector/" + __version__
 
-        def log_message(self, format, *args):  # nothing is logged: not the path, not the packet
-            return
+        def log_message(self, format, *args):  # request line and status only, kept in memory: never a body, never a packet
+            app.access_log.append(format % args)
 
         def _reply(self, status: int, payload: dict, extra: dict[str, str] | None = None) -> None:
             body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")

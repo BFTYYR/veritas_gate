@@ -281,6 +281,7 @@ def test_without_collector_url_there_is_no_sender_and_no_network(tmp_path, monke
 def test_collector_urls_must_be_plain_http_without_credentials(tmp_path, url):
     with pytest.raises(ValueError, match="http"):
         CollectorClient(url, TOKEN, tmp_path / "a.db", endpoint_id="e", department="d")
+    assert not (tmp_path / "a.db").exists()
 
 
 # ------------------------------------------------------------------------------------------------ site contact slot
