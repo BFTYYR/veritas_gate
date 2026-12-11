@@ -192,7 +192,12 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.8.0
+## v3.8.1
+
+- **Kolektörde yerel TLS:** `collector-serve ... --tls-cert <pem> --tls-key <pem>` HTTPS sunar (`PROTOCOL_TLS_SERVER`, en az TLS 1.2; el sıkışma işleyici iş parçacığında yapılır). Eksik, bozuk veya birbirine uymayan sertifika/anahtar: çıkış 2, izsüz tek satır, veritabanına dokunulmaz. İstemci tarafı: `serve --collector-url https://... --collector-ca <ca.pem>` yalnız o CA'ya güvenir (uymayan veya kendinden imzalı sertifika temiz biçimde reddedilir; proxy yavaşlamaz, `collector_dropped` artar). Düz HTTP geriye dönük uyumlu kalır; `--collector-ca` yalnız `https://` ile kabul edilir.
+- **Ayrık P-256 `aegis.lock.sig/1`:** `audit-report` ve `serve` için `--aegis-sig <dosya> --aegis-pub-key <public.pem>`. İmza, `{kid, schema, seal}` kanonik JSON'unun SHA-256'sı üzerinde 64 bayt `r||s` (base64url); doğrulama mevcut saf-stdlib P-256 ile yapılır. Durumlar: `VERIFIED_SIGNED` (geçerli kilit + geçerli imza), `VERIFIED` (imza/anahtar verilmedi; v3.8.0 davranışı), `TAMPERED` (bozuk kilit; anahtar var imza yok; sahte, çevrilmiş, başka anahtarla atılmış veya yeniden mühürlenmiş kilide ait imza). İmzalı durum ve imzalayan `kid` A4 raporunun bütünlük mührüne girer. Filo raporunda `VERIFIED_SIGNED` uç noktalar doğrulanmış sayılır.
+
+### v3.8.0
 
 - **Tk'siz web kokpiti:** `python -B -m veritas_gate web-panel [--port N] [--data-dir data] [--no-browser] [--seconds N]` başsız proxy'yi `127.0.0.1` üzerinde başlatır, `/api/health` sağlıklı olana kadar bekler ve tarayıcıda kokpiti açar. Sıfır-Python paketindeki `Open_Control_Panel.bat` artık bunu çalıştırır (v3.7.1'deki `pythonw` + Tk hatası kapandı).
 - **Kokpitte yönetim:** `POST /api/cockpit/config` (mod `audit-only|enforce`, 5 profil, `mask|fpe`) doğrular, anında uygular ve `config.json` dosyasına atomik yazar; `GET /api/cockpit/export-siem?format=cef|jsonl` ve `GET /api/cockpit/support-bundle` 0-PII dosya indirir. Yabancı `Origin` veya `Host` her yolda `403`, yapılandırılmış yerel jeton sabit zamanlı karşılaştırılır (`401`).
