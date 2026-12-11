@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VERITAS-GATE: 14 günlük pasif Shadow-AI denetim pilotu</title>
+  <meta name="description" content="Çalışanların yapay zekâ araçlarına neyi gönderdiğini 14 günde, hiçbir ham veri saklamadan ölçün. 7. günde mühürlü A4 CISO raporu.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="#top" id="top">VERITAS-GATE</a>
+    <nav aria-label="Bölümler">
+      <a href="#nasil">Nasıl çalışır</a>
+      <a href="#rapor">Rapor</a>
+      <a href="#uyum">Uyum</a>
+      <a href="#fiyat">Fiyat</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="h-hero">
+      <p class="eyebrow">Shadow-AI denetimi · Windows · yönetici hakkı gerekmez</p>
+      <h1 id="h-hero">Çalışanlarınız yapay zekâya ne gönderiyor? 14 günde, ham veri saklamadan öğrenin.</h1>
+      <p class="lead">VERITAS-GATE kendi bilgisayarında dinleyen bir ara geçittir. Pilot boyunca hiçbir isteği değiştirmez; yalnız sayar. 7. günde yöneticiye verebileceğiniz mühürlü bir A4 risk raporu çıkar.</p>
+      <p class="actions">
+        <a class="cta btn-primary" href="#pilot">Pilotu başlat</a>
+        <a class="cta btn-quiet" href="#fiyat">Fiyatları gör</a>
+      </p>
+      <dl class="proof" aria-label="Ölçülmüş değerler">
+        <div><dt>Geçit gecikmesi, medyan</dt><dd>0,75 ms</dd></div>
+        <div><dt>Pilot süresi</dt><dd>14 gün</dd></div>
+        <div><dt>Saklanan ham veri</dt><dd>0 bayt</dd></div>
+        <div><dt>Etkin dedektör</dt><dd>12/12</dd></div>
+      </dl>
+      <p class="note">0,75 ms: <code>python -m veritas_gate bench</code> çıktısı, tek başına çalışan makinede, istek başına toplam (p99 1,1 ms). Ölçüm sizin makinenizde yinelenebilir.</p>
+    </section>
+
+    <section id="nasil" aria-labelledby="h-nasil">
+      <h2 id="h-nasil">İki haftalık pilot, üç adım</h2>
+      <ol class="steps">
+        <li>
+          <h3>1. gün: kurulum</h3>
+          <p>Zip'i açın, <code>Start_VeritasGate_Pilot.bat</code> dosyasına çift tıklayın. Python kurulumu, yönetici onayı ve internet bağlantısı gerekmez. Proxy yalnız <code>127.0.0.1</code> adresini dinler.</p>
+        </li>
+        <li>
+          <h3>1-14. gün: pasif denetim</h3>
+          <p><code>audit-only</code> modu isteği olduğu gibi iletir. Deftere yalnız zaman, uygulama adı, hedef sunucu ve bulgu sayısı yazılır; mesaj metni ve ham kimlik numarası yazılmaz.</p>
+        </li>
+        <li>
+          <h3>7. gün: CISO raporu</h3>
+          <p><code>Export_7Day_Risk_Report.bat</code> tek sayfalık A4 raporu üretir. 14. günde sayılar elinizdedir ve karar toplantısı yapılır.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="rapor" aria-labelledby="h-rapor">
+      <h2 id="h-rapor">Raporda ne var</h2>
+      <div class="cols">
+        <ul class="plain">
+          <li><strong>Maruziyet puanı</strong> 0-100 arası tam sayı; kayan nokta yok, aynı veriden hep aynı sonuç.</li>
+          <li><strong>Uygulama ve hedef dökümü:</strong> hangi araç hangi yapay zekâ sağlayıcısına gitti, kaç kez.</li>
+          <li><strong>Tamlık oranı:</strong> alınan olayların yüzde kaçının gerçekten taranıp yazıldığı. Kayıp olay varsa 100 görünmez.</li>
+          <li><strong>Mühür:</strong> rapor SHA-256 ile mühürlenir; HTML'deki bir sayıyı elle değiştirmek mührü bozar.</li>
+        </ul>
+        <div class="seal" role="group" aria-label="aegis.lock/1 doğrulama">
+          <p class="seal-title">aegis.lock/1</p>
+          <p>Tedarik zinciri kilidi salt okunur doğrulanır. Rapor üç durumdan birini yazar:</p>
+          <p class="states"><span>VERIFIED</span><span>TAMPERED</span><span>NOT_PROVIDED</span></p>
+          <p class="small">Kilit özeti rapor mührünün içindedir; kilidi değiştirirseniz rapor mührü de tutmaz.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="uyum" aria-labelledby="h-uyum">
+      <h2 id="h-uyum">Uyum: eşleme, hukuki görüş değil</h2>
+      <p>Rapor, kendi sayılarını teknik kanıt olarak aşağıdaki çerçevelere eşler. Hukuki görüş yerine geçmez; hukuk müşavirinize götüreceğiniz dayanaktır.</p>
+      <table>
+        <thead><tr><th scope="col">Çerçeve</th><th scope="col">Rapordaki karşılığı</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">KVKK Madde 12</th><td>Veri güvenliği tedbirleri: hangi kişisel veri türünün, hangi araca gittiğine dair sayılar.</td></tr>
+          <tr><th scope="row">EU AI Act Madde 50</th><td>Şeffaflık yükümlülüğü takvimi (2 Ağustos 2026) için yapay zekâ kullanım envanteri.</td></tr>
+          <tr><th scope="row">OWASP LLM Top 10</th><td>Hassas bilgi ifşası (LLM02) ve dolaylı komut enjeksiyonu (LLM01) risklerine karşı yerel kontrol. Sertifika değildir.</td></tr>
+        </tbody>
+      </table>
+      <p class="small">Biçim korumalı sahte değerler (FPE): IBAN, TCKN ve telefon, aynı uzunlukta ve geçerli sağlama haneli sahte değerle değiştirilir; yanıtta geri çevrilir.</p>
+    </section>
+
+    <section id="fiyat" aria-labelledby="h-fiyat">
+      <h2 id="h-fiyat">Pilottan ücretliye</h2>
+      <div class="plans">
+        <article>
+          <h3>Pilot</h3>
+          <p class="price">0 $ <span>14 gün</span></p>
+          <ul class="plain">
+            <li>Pasif <code>audit-only</code> denetim</li>
+            <li>A4 CISO raporu</li>
+            <li>Lisans gerekmez</li>
+          </ul>
+        </article>
+        <article class="featured">
+          <h3>Team</h3>
+          <p class="price">499 $ <span>/ ay</span></p>
+          <ul class="plain">
+            <li>Pilot kapsamının hepsi</li>
+            <li>Engelleme modu (<code>enforce</code>)</li>
+            <li>Biçim korumalı değerler, sektör profilleri</li>
+            <li><code>pack</code>: yapay zekâya gidecek kod için bağlam paketi</li>
+          </ul>
+        </article>
+        <article>
+          <h3>Enterprise</h3>
+          <p class="price">2.500 $ <span>/ ay</span></p>
+          <ul class="plain">
+            <li>Team kapsamının hepsi</li>
+            <li>SIEM dışa aktarımı (CEF ve ECS)</li>
+            <li>AEGIS mührü, sınırsız koltuk</li>
+          </ul>
+        </article>
+      </div>
+      <p class="small">Lisans çevrimdışı doğrulanır: <code>VG1.</code> anahtarı P-256 imzalıdır, internet ve sunucu gerekmez, hiçbir veri gönderilmez.</p>
+    </section>
+
+    <section id="pilot" class="closing" aria-labelledby="h-pilot">
+      <h2 id="h-pilot">Pilotu bu hafta başlatın</h2>
+      <p>Satıcıdan pilot zip'ini ve SHA-256 özetini isteyin. Özeti <code>SHA256_MANIFEST.txt</code> ile karşılaştırın, çift tıklayın. Sorun olursa <code>support-bundle</code> tek komutla yalnız sayaçları ve sağlık bilgisini içeren bir zip üretir; ham veri, anahtar ve kurum adı içermez.</p>
+      <p class="actions"><a class="cta btn-primary" href="#top">Başa dön ve pilot adımlarını izle</a></p>
+    </section>
+  </main>
+
+  <footer>
+    <p>VERITAS-GATE · yerel, bağımlılıksız, 127.0.0.1 üzerinde çalışır · uyum eşlemesi hukuki görüş değildir.</p>
+  </footer>
+</body>
+</html>

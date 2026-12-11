@@ -192,7 +192,13 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.7.0
+## v3.7.1
+
+- **Sıfır-Python müşteri paketi:** `python -B -m veritas_gate build-standalone --python-embed-dir <python-3.12.x-embed-amd64> --out veritas_gate_standalone.zip`. Satıcının önceden indirdiği Windows embeddable Python `python\` içine konur, `python3xx._pth` dosyasına `..\app` eklenir, temiz paket `app\` içine girer. Kökte CRLF sonlu `Start_VeritasGate_Pilot.bat`, `Open_Control_Panel.bat`, `Export_7Day_Risk_Report.bat` ve `SHA256_MANIFEST.txt` bulunur; yönetici hakkı, kurulum ve ağ gerekmez. Üretilen zip yeniden açılıp denetlenir; test, `.git`, anahtar, `.env`, veritabanı veya bytecode varsa dosya silinir ve çıkış 2 olur (`CLEAN=True` ölçülür). Kontrol paneli penceresi Tk ister; embeddable Python Tk içermediği için `Open_Control_Panel.bat` yalnız Tk'li bir Python ile çalışır, diğer iki dosya etkilenmez.
+- **`embed_pubkey`:** `python -B -m veritas_gate.tools.embed_pubkey --pub-pem <depo-dışı public.pem> --kid <id> [--apply]`. Varsayılan kuru çalıştırmadır. Depo içi yol, özel anahtar içeren PEM, geçerli P-256 `PUBLIC KEY` olmayan veya eğri dışı nokta, kimliği anahtara uymayan `--kid`: çıkış 2, hiçbir şey yazılmaz. `--apply` `EMBEDDED_PUBLIC_KEYS` sabitini atomik günceller (aynı kid farklı anahtarla reddedilir).
+- **`site/index.html`:** tek sayfalık, betiksiz, CDN'siz satış vitrini (`site/styles.css`); statik olarak herhangi bir sayfa barındırıcısına konabilir.
+
+### v3.7.0
 
 - **Çevrimdışı ticari lisans (`VG1.`):** `VG1.<payload>.<imza>`; ECDSA P-256 / SHA-256, saf standart kütüphane, sunucusuz. `python -B -m veritas_gate license verify <token|dosya>` ve `license status`. Komutlar varsayılan olarak lisans istemez (v3.6.1 davranışı aynıdır); `--require-license <dosya>` verilirse `serve`, `pack`, `audit-report`, `export-siem` lisansın planını denetler (`pilot` < `team` < `enterprise`) ve yetmezse çıkış kodu 2 verir.
 - **Satıcı aracı:** `python -m veritas_gate.tools.fulfill_order keygen|issue`. Özel anahtar depo içine veya herhangi bir git çalışma ağacına yazılamaz ve okunamaz (reddedilir, çıkış 2). Satıcı genel anahtarı `license_pub.pem` olarak dağıtılır ya da `EMBEDDED_PUBLIC_KEYS` içine konur; depoda hiçbir anahtar yoktur.
