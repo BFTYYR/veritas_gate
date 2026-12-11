@@ -22,7 +22,7 @@ from veritas_gate.audit.audit_mode import AuditSink, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
-from veritas_gate.installer import windows_installer
+from veritas_gate.installer import embed_builder, windows_installer
 from veritas_gate.licensing import offline_license
 from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
 from veritas_gate.pack import context_packer
@@ -372,6 +372,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return EXIT_OK if healthy else EXIT_ERROR
 
 
+def cmd_build_standalone(args: argparse.Namespace) -> int:
+    return embed_builder.main_build(args.python_embed_dir, args.out)
+
+
 def cmd_support_bundle(args: argparse.Namespace) -> int:
     """One zip for the vendor: counters and health only. Doctor details (paths, hashes) are dropped before bundling."""
     checks, _healthy, payload = _doctor_collect(args)
@@ -612,6 +616,11 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--policy", default=None, help="policy file to validate (default ./veritas_policy.json if present)")
     doc.add_argument("--json", action="store_true", help="machine-readable result")
     doc.set_defaults(run=cmd_doctor)
+
+    bs = sub.add_parser("build-standalone", help="zero-Python customer zip from a Windows embeddable Python folder (no network, no admin)")
+    bs.add_argument("--python-embed-dir", required=True, help="unpacked python-3.12.x-embed-amd64 folder (python.exe and python3xx._pth)")
+    bs.add_argument("--out", required=True, help="output .zip")
+    bs.set_defaults(run=cmd_build_standalone)
 
     sb = sub.add_parser("support-bundle", help="zip of counters and health for the vendor (no PII, no keys, no ledger rows)")
     sb.add_argument("--out", required=True, help="bundle file (.zip)")
