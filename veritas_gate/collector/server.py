@@ -19,6 +19,7 @@ import hmac
 import json
 import os
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -177,31 +178,62 @@ def make_handler(app: CollectorApp) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+def server_tls_context(cert: str | None, key: str | None) -> ssl.SSLContext | None:
+    """None for plain HTTP. With a certificate and key: a server context that refuses anything older than TLS 1.2. ValueError (fixed text) on any problem."""
+    if cert is None and key is None:
+        return None
+    if cert is None or key is None:
+        raise ValueError("--tls-cert and --tls-key must be given together")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        context.load_cert_chain(certfile=cert, keyfile=key)
+    except (ssl.SSLError, OSError, ValueError) as exc:
+        raise ValueError("the TLS certificate and key could not be loaded or do not belong together") from exc
+    return context
+
+
 class _QuietServer(ThreadingHTTPServer):
     daemon_threads = True
+    tls_context: ssl.SSLContext | None = None
+
+    def get_request(self):
+        """Accept, then wrap lazily: the handshake runs in the handler thread, so a slow or hostile TLS client can never stall the accept loop."""
+        connection, address = super().get_request()
+        if self.tls_context is None:
+            return connection, address
+        return self.tls_context.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
 
     def handle_error(self, request, client_address) -> None:
         sys.stderr.write("veritas-collector: a request handler failed (details withheld)\n")
 
 
-def create_collector(host: str, port: int, db_path: Path | str, token: str, limiter: FailureLimiter | None = None) -> tuple[ThreadingHTTPServer, CollectorApp]:
+def create_collector(host: str, port: int, db_path: Path | str, token: str, limiter: FailureLimiter | None = None,
+                     tls: ssl.SSLContext | None = None) -> tuple[ThreadingHTTPServer, CollectorApp]:
     app = CollectorApp(db_path, token, limiter)
-    return _QuietServer((host, port), make_handler(app)), app
+    server = _QuietServer((host, port), make_handler(app))
+    server.tls_context = tls
+    return server, app
 
 
-def serve_collector(host: str, port: int, db_path: Path | str, token_env: str) -> int:
+def serve_collector(host: str, port: int, db_path: Path | str, token_env: str, tls_cert: str | None = None, tls_key: str | None = None) -> int:
     token = os.environ.get(token_env, "")
     try:
-        server, app = create_collector(host, port, db_path, token)
+        tls = server_tls_context(tls_cert, tls_key)
+    except ValueError as exc:
+        print(f"collector refused to start: {exc}", file=sys.stderr)
+        return 2
+    try:
+        server, app = create_collector(host, port, db_path, token, tls=tls)
     except ValueError as exc:
         print(f"collector refused to start: {exc} (environment variable {token_env})", file=sys.stderr)
         return 2
     except OSError as exc:
         print(f"collector could not start: {exc.strerror or 'OS error'}", file=sys.stderr)
         return 1
-    if host not in {"127.0.0.1", "localhost", "::1"}:
-        print("warning: the collector speaks plain HTTP; put it behind an HTTPS reverse proxy or a VPN", file=sys.stderr)
-    print(f"VERITAS collector listening on http://{host}:{server.server_address[1]}  db={app.store.path}", flush=True)
+    if tls is None and host not in {"127.0.0.1", "localhost", "::1"}:
+        print("warning: the collector speaks plain HTTP; use --tls-cert/--tls-key, an HTTPS reverse proxy or a VPN", file=sys.stderr)
+    print(f"VERITAS collector listening on {'https' if tls else 'http'}://{host}:{server.server_address[1]}  db={app.store.path}", flush=True)
     try:
         with contextlib.suppress(KeyboardInterrupt):
             server.serve_forever()

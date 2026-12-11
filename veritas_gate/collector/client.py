@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import ssl
 import threading
 import urllib.error
 import urllib.request
@@ -25,13 +26,22 @@ SELECT = "SELECT id, ts_utc, app_name, target_host, entity_type, count, fingerpr
 
 class CollectorClient:
     def __init__(self, url: str, token: str, db_path: Path, *, endpoint_id: str, department: str, profile: str = "default",
-                 aegis_status: Callable[[], str] = lambda: "NOT_CONFIGURED", interval: float = 30.0,
+                 aegis_status: Callable[[], str] = lambda: "NOT_CONFIGURED", interval: float = 30.0, ca_path: str | None = None,
                  opener: Callable[..., object] = urllib.request.urlopen) -> None:
         parts = urlsplit(url)
         if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
             raise ValueError("--collector-url must be an http(s) address without credentials")
         if not token:
             raise ValueError("the collector token is empty")
+        self._tls: ssl.SSLContext | None = None
+        if parts.scheme == "https":
+            try:
+                self._tls = ssl.create_default_context(cafile=ca_path)  # a given CA bundle replaces the system store: only that CA is trusted
+            except (ssl.SSLError, OSError, ValueError) as exc:
+                raise ValueError("the --collector-ca bundle could not be loaded") from exc
+            self._tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        elif ca_path:
+            raise ValueError("--collector-ca only applies to an https:// collector URL")
         self.endpoint = url.rstrip("/") + "/v1/ingest"
         self._token, self._db = token, Path(db_path)
         self._identity = {"endpoint_id": endpoint_id, "department": department, "profile": profile}
@@ -69,7 +79,7 @@ class CollectorClient:
             "Content-Type": "application/json", "Authorization": f"Bearer {self._token}", SIGNATURE_HEADER: sign(self._token, body)})
         poison = False
         try:
-            with self._opener(request, timeout=TIMEOUT_SECONDS) as reply:
+            with self._opener(request, timeout=TIMEOUT_SECONDS, **({"context": self._tls} if self._tls is not None else {})) as reply:
                 delivered = getattr(reply, "status", 0) == 200
         except urllib.error.HTTPError as refused:
             delivered, poison = False, refused.code == 400  # 400: the collector will never take this batch; retrying it forever would block the rest

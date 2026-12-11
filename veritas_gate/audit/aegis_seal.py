@@ -18,7 +18,7 @@ from pathlib import Path
 
 LOCK_SCHEMA = "aegis.lock/1"
 MAX_LOCK_BYTES = 8 * 1024 * 1024
-STATUSES = ("VERIFIED", "TAMPERED", "NOT_CONFIGURED")
+STATUSES = ("VERIFIED", "VERIFIED_SIGNED", "TAMPERED", "NOT_CONFIGURED")  # VERIFIED_SIGNED is set by audit/aegis_sig.py
 VERDICTS = ("ALLOW", "WARN", "BLOCK_PR")
 CAPABILITY_LEVEL_COUNT = 7
 TOP_KEYS = frozenset({"schema", "tool_version", "subject", "files", "graph", "seal"})

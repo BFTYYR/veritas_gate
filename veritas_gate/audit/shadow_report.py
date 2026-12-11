@@ -81,7 +81,8 @@ def seal_of(summary: dict) -> str:
 
 def aegis_block(lock: dict) -> dict:
     """The part of an aegis_seal result that the report seal covers: status, locked_files, verdict, seal_short."""
-    return {"status": lock["status"], "locked_files": lock["locked_files"], "verdict": lock.get("verdict", ""), "seal_short": lock["seal_short"]}
+    block = {"status": lock["status"], "locked_files": lock["locked_files"], "verdict": lock.get("verdict", ""), "seal_short": lock["seal_short"]}
+    return {**block, "signer_kid": lock["kid"]} if lock.get("kid") else block  # a signed lock also seals who signed it
 
 
 def _entity_rows(summary: dict) -> str:
@@ -112,9 +113,10 @@ def _supply_chain_block(lock: dict | None) -> str:
     status = lock["status"]
     if status == "TAMPERED":
         text = "<b>ALARM: kilit mührü doğrulanamadı.</b> Bağımlılık kilidi değiştirilmiş veya bozuk; dağıtımı durdurun ve kilidi yeniden üretin."
-    elif status == "VERIFIED":
+    elif status in {"VERIFIED", "VERIFIED_SIGNED"}:
         verdict = f' · karar {_esc(lock["verdict"])}' if lock.get("verdict") else ""
-        text = f'Doğrulandı · {lock["locked_files"]} kilitli dosya · {lock["capability_count"]} yetenek{verdict} · mühür {_esc(lock["seal_short"])}'
+        signed = f' · P-256 imzalı (anahtar {_esc(lock.get("kid", ""))})' if status == "VERIFIED_SIGNED" else ""
+        text = f'Doğrulandı{signed} · {lock["locked_files"]} kilitli dosya · {lock["capability_count"]} yetenek{verdict} · mühür {_esc(lock["seal_short"])}'
     else:
         text = "Kilit dosyası tanımlı değil (isteğe bağlı)."
     cls = "lock-row tampered" if status == "TAMPERED" else "lock-row"

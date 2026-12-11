@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
 from veritas_gate.airlock.clipboard_watchdog import WATCH_MODES, ClipboardPort, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
+from veritas_gate.audit import aegis_sig, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
 from veritas_gate.audit.audit_mode import AuditSink
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -79,6 +79,8 @@ class ProxyConfig:
     audit_sink: AuditSink | None = None  # passive audit: in AUDIT_ONLY every request body is queued here (counts + fingerprints, never a raw value)
     profile: str = "default"  # policy profile name (veritas_gate.policy.profiles); unknown names are rejected by the CLI before this is built
     aegis_lock: Path | None = None  # read-only supply-chain lock to verify; None: NOT_CONFIGURED
+    aegis_sig: Path | None = None  # detached aegis.lock.sig/1 for the lock; with aegis_pub_key a valid signature gives VERIFIED_SIGNED
+    aegis_pub_key: Path | None = None  # PUBLIC KEY PEM that must have signed the lock
     audit_db_path: Path | None = None  # where the cockpit may start the audit sink when it switches to audit-only
     collector: Any = None  # opt-in fleet sender (collector.client.CollectorClient); None: no network at all
     config_path: Path | None = None  # config.json the cockpit writes (mode, profile, redaction_mode) atomically; None: not saved
@@ -258,6 +260,9 @@ class ProxyApp:
         except OSError:
             return False
         return True
+
+    def lock_status(self) -> dict:
+        return aegis_sig.inspect_signed(self.config.aegis_lock, self.config.aegis_sig, self.config.aegis_pub_key)
 
     def audit_db(self) -> Path | None:
         sink = self.config.audit_sink
@@ -466,14 +471,14 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 sink = config.audit_sink
                 self._reply(200, _json_bytes({"audit_only": app.mode == "AUDIT_ONLY", "audit_enabled": sink is not None, "redaction_mode": "fpe" if config.token_mode == "fpe" else "mask",
                                               "audit": sink.status() if sink is not None else None,
-                                              "profile": app.profile.name, "supply_chain": aegis_seal.verify_lock(config.aegis_lock),
+                                              "profile": app.profile.name, "supply_chain": {k: v for k, v in app.lock_status().items() if k not in {"verdict", "kid"}},
                                               "collector": config.collector.status() if config.collector is not None else None}))
             elif path == "/api/shadow-report":
                 if config.audit_sink is None:
                     self._error(404, "audit_disabled", "start the proxy with --mode audit-only to collect the audit ledger")
                     return
                 config.audit_sink.flush()
-                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7), supply_chain=aegis_seal.inspect_lock(config.aegis_lock))
+                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7), supply_chain=app.lock_status())
                 self._reply(200, page.encode("utf-8"), "text/html; charset=utf-8", {"Content-Disposition": 'attachment; filename="shadow_ai_risk_report.html"'})
             elif path == "/api/export-siem":
                 fmt = (parse_qs(urlsplit(self.path).query).get("format") or ["ocsf"])[0]

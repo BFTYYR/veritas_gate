@@ -17,7 +17,7 @@ from veritas_gate import __version__, launcher, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
+from veritas_gate.audit import aegis_sig, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
 from veritas_gate.audit.audit_mode import AuditSink, clean_label, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
@@ -115,6 +115,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     config = ProxyConfig(host=args.host, port=args.port, mode=mode, token=credential, token_mode=token_mode,
                          ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules, audit_sink=sink,
                          profile=profile.name, aegis_lock=Path(args.aegis_lock) if args.aegis_lock else None,
+                         aegis_sig=Path(args.aegis_sig) if args.aegis_sig else None, aegis_pub_key=Path(args.aegis_pub_key) if args.aegis_pub_key else None,
                          audit_db_path=Path(args.audit_db) if args.audit_db else default_audit_path())
     if sink is not None:
         print(f"audit-only: nothing is blocked or changed; counts and fingerprints go to {sink.path}", file=sys.stderr)
@@ -122,7 +123,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if args.collector_url:  # opt-in only: without --collector-url no collector object exists and no request is ever made
         try:
             sender = CollectorClient(args.collector_url, os.environ.get(args.collector_token_env, ""), config.audit_db_path, endpoint_id=args.endpoint_id or clean_label(socket.gethostname(), "endpoint"),
-                                     department=args.department, profile=profile.name, aegis_status=lambda: aegis_seal.verify_lock(config.aegis_lock)["status"])
+                                     department=args.department, profile=profile.name, aegis_status=lambda: aegis_sig.inspect_signed(config.aegis_lock, config.aegis_sig, config.aegis_pub_key)["status"], ca_path=args.collector_ca)
         except ValueError as exc:
             print(f"collector refused: {exc}", file=sys.stderr)
             return EXIT_ERROR
@@ -137,7 +138,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_collector_serve(args: argparse.Namespace) -> int:
-    return collector_server.serve_collector(args.host, args.port, args.db, args.token_env)
+    return collector_server.serve_collector(args.host, args.port, args.db, args.token_env, args.tls_cert, args.tls_key)
 
 
 def cmd_fleet_report(args: argparse.Namespace) -> int:
@@ -162,7 +163,7 @@ def cmd_audit_report(args: argparse.Namespace) -> int:
     if not db.is_file():
         print(f"no audit database at {db}; run `serve --mode audit-only` first", file=sys.stderr)
         return EXIT_ERROR
-    lock = aegis_seal.inspect_lock(args.aegis_lock)
+    lock = aegis_sig.inspect_signed(args.aegis_lock, args.aegis_sig, args.aegis_pub_key)
     out, seal = shadow_report.build(db, args.out, days=args.days, supply_chain=lock)
     print(json.dumps({"report": str(out), "days": args.days, "profile": profile.name, "supply_chain": lock["status"], "seal_sha256": seal, "file_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}, ensure_ascii=False))
     return EXIT_OK
@@ -553,6 +554,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--redaction-mode", default=None, choices=["mask", "fpe"], help="mask = «VG:...» tokens (default), fpe = format-preserving fake values")
     serve_p.add_argument("--profile", default="default", help=f"sector policy profile: {', '.join(PROFILE_NAMES)} (an unknown name exits with code {EXIT_BAD_PROFILE})")
     serve_p.add_argument("--aegis-lock", default=None, help="aegis.lock.json to verify read-only (shown as Supply-Chain Lock Status)")
+    serve_p.add_argument("--aegis-sig", default=None, help="detached aegis.lock.sig/1 for --aegis-lock (needs --aegis-pub-key; valid = VERIFIED_SIGNED)")
+    serve_p.add_argument("--aegis-pub-key", default=None, help="PUBLIC KEY PEM (P-256) that must have signed the lock; a missing or bad signature is TAMPERED")
+    serve_p.add_argument("--collector-ca", default=None, help="CA bundle (PEM) used to verify an https:// --collector-url; default: the system trust store")
     serve_p.add_argument("--audit-db", default=None, help="audit-only ledger (default ~/.veritas_gate/audit_ledger.db)")
     serve_p.add_argument("--token", default=None, help="optional local bearer token (or env VERITAS_GATE_TOKEN)")
     serve_p.add_argument("--token-mode", default="token", choices=["token", "fpe"])
@@ -642,6 +646,8 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--days", type=int, default=7)
     rep.add_argument("--profile", default="default", help=f"sector policy profile: {', '.join(PROFILE_NAMES)} (an unknown name exits with code {EXIT_BAD_PROFILE})")
     rep.add_argument("--aegis-lock", default=None, help="aegis.lock.json to verify read-only (adds the Supply-Chain Lock Status row)")
+    rep.add_argument("--aegis-sig", default=None, help="detached aegis.lock.sig/1 for --aegis-lock (needs --aegis-pub-key; valid = VERIFIED_SIGNED)")
+    rep.add_argument("--aegis-pub-key", default=None, help="PUBLIC KEY PEM (P-256) that must have signed the lock; a missing or bad signature is TAMPERED")
     rep.add_argument("--require-license", default=None, help="VG1. license (token or file) that must cover this command's features; exit 2 otherwise")
     rep.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
     rep.set_defaults(run=cmd_audit_report)
@@ -661,6 +667,8 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--port", type=int, default=8899)
     cs.add_argument("--db", required=True, help="fleet database (SQLite WAL)")
     cs.add_argument("--token-env", default="VERITAS_COLLECTOR_TOKEN", help="environment variable holding the shared token (at least 16 characters)")
+    cs.add_argument("--tls-cert", default=None, help="server certificate chain (PEM): serve HTTPS, TLS 1.2 or newer (needs --tls-key)")
+    cs.add_argument("--tls-key", default=None, help="private key (PEM) of --tls-cert; mismatched or missing files exit 2")
     cs.set_defaults(run=cmd_collector_serve)
 
     fr = sub.add_parser("fleet-report", help="sealed A4 CISO report for the whole fleet from the collector database")

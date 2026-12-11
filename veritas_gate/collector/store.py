@@ -96,7 +96,7 @@ def summarise(conn: sqlite3.Connection) -> dict:
         members[department] = members.get(department, 0) + 1
     total_weighted = sum(item["weighted"] for item in endpoint_load.values())
     per_endpoint = total_weighted // len(endpoints) if endpoints else 0
-    verified = sum(1 for _e, _d, aegis in endpoints if aegis == "VERIFIED")
+    verified = sum(1 for _e, _d, aegis in endpoints if aegis in {"VERIFIED", "VERIFIED_SIGNED"})
     return {
         "endpoints": len(endpoints),
         "events": len(rows),
