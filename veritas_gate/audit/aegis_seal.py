@@ -3,8 +3,8 @@
 Frozen contract `aegis.lock/1`, top level exactly: schema, tool_version, subject, files, graph, seal.
 
     files[path] = {sha256, size, capabilities{capability: severity}}
-    graph       = {capability_levels (7 keys, severity or null), finding_keys (sorted list), mcp_tools, verdict ALLOW|WARN|BLOCK_PR}
-    seal        = SHA-256 of json.dumps(document without "seal", sort_keys=True, ensure_ascii=False, separators=(",", ":")) as UTF-8
+    graph       = {capability_levels (7 keys, severity or null), finding_keys (sorted list), mcp_tools {"server/tool": sha256}, verdict ALLOW|WARN|BLOCK_PR}
+    seal        = keyless SHA-256 integrity seal (detects change; it is not a cryptographic signature of the source): SHA-256 of json.dumps(document without "seal", sort_keys=True, ensure_ascii=False, separators=(",", ":")) as UTF-8
 
 `tool_version` is never pinned: any non-empty string is accepted, it is covered by the seal. Capability names and the severity vocabulary
 are not pinned either (this reader does not import aegis); a severity is any short non-empty label. It never writes, never follows a path
@@ -68,8 +68,8 @@ def _graph_ok(graph: object) -> bool:
         return False
     if not isinstance(findings, list) or not all(isinstance(item, str) for item in findings) or findings != sorted(findings):
         return False
-    if not isinstance(tools, list) or not all(isinstance(item, str) for item in tools):
-        return False
+    if not isinstance(tools, dict) or not all(isinstance(name, str) and name and _hex64(digest) for name, digest in tools.items()):
+        return False  # mcp_tools: {"<server>/<tool>": sha256 hex}
     return graph["verdict"] in VERDICTS
 
 
@@ -93,7 +93,7 @@ def inspect_lock(path: str | Path | None) -> dict:
             return base
         if target.stat().st_size > MAX_LOCK_BYTES:
             return {**_summary("TAMPERED"), "verdict": ""}
-        document = json.loads(target.read_text(encoding="utf-8"))
+        document = json.loads(target.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return {**_summary("TAMPERED"), "verdict": ""}
     if not isinstance(document, dict) or not _structure_ok(document):

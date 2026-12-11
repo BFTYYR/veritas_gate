@@ -23,7 +23,7 @@ def lock_document(tool_version: str = "1.3.0", verdict: str = "ALLOW") -> dict:
         "files": {SECRET_NAME: {"sha256": "a" * 64, "size": 120, "capabilities": {"net": "high", "fs": "low"}},
                   "yardimci.py": {"sha256": "0123456789abcdef" * 4, "size": 0, "capabilities": {}}},
         "graph": {"capability_levels": {"net": "high", "fs": "low", "exec": None, "env": None, "crypto": None, "proc": None, "dyn": None},
-                  "finding_keys": ["A-1", "B-2", "C-3"], "mcp_tools": ["read_file", "search"], "verdict": verdict},
+                  "finding_keys": ["A-1", "B-2", "C-3"], "mcp_tools": {"srv/read_file": "1" * 64, "srv/search": "f" * 64}, "verdict": verdict},
     }
     return {**body, "seal": seal_of(body)}
 
@@ -98,7 +98,7 @@ def mutate(path: str, value: object) -> dict:
     ("files/yardimci.py", {"sha256": "z" * 64, "size": 0, "capabilities": {}}), (f"files/{SECRET_NAME}/sha256", "A" * 64), (f"files/{SECRET_NAME}/size", -1),
     (f"files/{SECRET_NAME}/size", True), (f"files/{SECRET_NAME}/capabilities", ["net"]), (f"files/{SECRET_NAME}/extra", 1), (f"files/{SECRET_NAME}/size", KeyError),
     ("graph/capability_levels", {"net": "high"}), ("graph/capability_levels", {f"c{i}": None for i in range(8)}), ("graph/finding_keys", ["B-2", "A-1"]),
-    ("graph/finding_keys", "A-1"), ("graph/mcp_tools", "read_file"), ("graph/verdict", "PASS"), ("graph/verdict", KeyError), ("graph/extra", 1),
+    ("graph/finding_keys", "A-1"), ("graph/mcp_tools", "read_file"), ("graph/mcp_tools", ["srv/read_file"]), ("graph/mcp_tools", {"srv/t": "A" * 64}), ("graph/mcp_tools", {"": "a" * 64}), ("graph/mcp_tools", {"srv/t": 5}), ("graph/verdict", "PASS"), ("graph/verdict", KeyError), ("graph/extra", 1),
     ("seal", "G" * 64), ("seal", "abc")])
 def test_every_contract_violation_is_tampered_with_a_valid_seal_over_the_broken_shape(tmp_path, path, value):
     document = mutate(path, value)

@@ -135,7 +135,7 @@ def test_cli_exports_cef_and_jsonl_and_refuses_bad_requests(tmp_path, capsys):
 # ------------------------------------------------------------------------------------------------ A4 regulation map + AEGIS row
 def _lock(path: Path) -> Path:
     body = {"schema": "aegis.lock/1", "tool_version": "1.4.0", "subject": "demo", "files": {"a.py": {"sha256": "a" * 64, "size": 1, "capabilities": {}}},
-            "graph": {"capability_levels": {f"c{i}": None for i in range(7)}, "finding_keys": [], "mcp_tools": [], "verdict": "WARN"}}
+            "graph": {"capability_levels": {f"c{i}": None for i in range(7)}, "finding_keys": [], "mcp_tools": {}, "verdict": "WARN"}}
     import hashlib
 
     seal = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()

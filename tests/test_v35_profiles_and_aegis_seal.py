@@ -145,7 +145,7 @@ def _write_lock(path: Path, files: dict | None = None, levels: dict | None = Non
     seven = {"net": "high", "fs": None, "exec": None, "env": None, "crypto": None, "proc": None, "dyn": None}
     body = {"schema": schema, "tool_version": "1.3.0", "subject": "demo",
             "files": files if files is not None else {"modul_gizli_ad.py": {"sha256": "a" * 64, **entry}, "ikinci_gizli_ad.py": {"sha256": "b" * 64, **entry}},
-            "graph": {"capability_levels": levels if levels is not None else seven, "finding_keys": [], "mcp_tools": [], "verdict": "ALLOW"}}
+            "graph": {"capability_levels": levels if levels is not None else seven, "finding_keys": [], "mcp_tools": {}, "verdict": "ALLOW"}}
     seal = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
     path.write_text(json.dumps({**body, "seal": seal}, indent=2), encoding="utf-8")
     return path

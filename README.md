@@ -192,6 +192,10 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
+## v3.6.1
+
+- `aegis.lock/1` düzeltmeleri: `graph.mcp_tools` artık sözleşmedeki gibi `{"<server>/<tool>": sha256}` sözlüğüdür (liste `TAMPERED`); kilit UTF-8 BOM ile de okunur. `aegis.lock/1` mührü anahtarsız bir SHA-256 bütünlük mührüdür: değişimi tespit eder, kaynağın kriptografik imzası değildir. Tek sürüm kaynağı `3.6.1`.
+
 ## v3.6 Final: `aegis.lock/1`, `pack`, SIEM CEF/ECS, regülasyon eşlemesi
 
 - **`aegis.lock/1` birebir:** `audit/aegis_seal.py` artık dondurulmuş sözleşmeyi (`schema`, `tool_version`, `subject`, `files`, `graph`, `seal`) alan alan doğrular; `tool_version` pinlenmez (herhangi bir sürüm, mührün içinde doğrulanır). Bozuk, eksik veya 1 bayt değişmiş kilit `TAMPERED`, verilmemişse `NOT_CONFIGURED` olur; çıktıda yol veya traceback yoktur.
