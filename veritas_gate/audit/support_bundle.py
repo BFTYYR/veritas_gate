@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
 import json
 import platform
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 from veritas_gate import __version__
 from veritas_gate.audit.audit_mode import META_KEYS, _read_meta
 from veritas_gate.engine.fpe_bridge import feistel_digits
+from veritas_gate.licensing import offline_license
 
 CONFIG_KEYS = {"mode": 24, "profile": 40, "redaction_mode": 12}
 _PROBE_DIGITS = "123456789012"
@@ -87,12 +89,43 @@ def build_files(doctor: dict, license_summary: dict, audit_db: Path | None, conf
     return files
 
 
+def _zip_into(target, files: dict[str, bytes]) -> None:
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in sorted(files.items()):
+            archive.writestr(zipfile.ZipInfo(name, _FIXED_TIME), data)
+
+
+def bundle_bytes(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    _zip_into(buffer, files)
+    return buffer.getvalue()
+
+
 def write_bundle(out: Path, files: dict[str, bytes]) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=out.parent, suffix=".tmp", delete=False) as handle:
         scratch = Path(handle.name)
-    with zipfile.ZipFile(scratch, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, data in sorted(files.items()):
-            archive.writestr(zipfile.ZipInfo(name, _FIXED_TIME), data)
+    _zip_into(scratch, files)
     scratch.replace(out)
     return out
+
+
+def installed_license_summary() -> dict:
+    """The installed license without token, organisation or key (a missing license is a normal state)."""
+    path = offline_license.default_license_path()
+    if not path.is_file():
+        return {"valid": False, "code": "NO_LICENSE", "tier": None, "exp": None, "seats": None, "features": []}
+    try:
+        keys = offline_license.load_public_keys(None)
+    except (OSError, ValueError):
+        keys = {}
+    return offline_license.status_summary(offline_license.verify_token(offline_license.read_token(str(path)), keys))
+
+
+def cockpit_doctor(chain_status: str, chain_ok: bool, chain_entries: int) -> dict:
+    """Health summary for the cockpit download: names and booleans only, no paths and no hashes."""
+    external, fpe = external_dependencies(), fpe_self_check()
+    checks = [("ledger chain intact", chain_ok), ("external dependencies", not external), ("fpe self-check", fpe["ok"])]
+    healthy = all(ok for _, ok in checks)
+    return {"verdict": "PASS" if healthy else "FAIL", "version": __version__, "checks": [{"name": name, "ok": ok} for name, ok in checks],
+            "chain": {"status": chain_status, "ok": chain_ok, "entries": chain_entries}, "dependencies": {"external": external, "count": len(external)}, "fpe": fpe}

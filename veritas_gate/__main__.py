@@ -13,7 +13,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from veritas_gate import __version__, setup_env, snippets
+from veritas_gate import __version__, launcher, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
@@ -111,7 +111,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     sink = AuditSink(args.audit_db, rules, enterprise_kinds=True, kinds=profile.kinds) if mode == "AUDIT_ONLY" else None
     config = ProxyConfig(host=args.host, port=args.port, mode=mode, token=credential, token_mode=token_mode,
                          ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules, audit_sink=sink,
-                         profile=profile.name, aegis_lock=Path(args.aegis_lock) if args.aegis_lock else None)
+                         profile=profile.name, aegis_lock=Path(args.aegis_lock) if args.aegis_lock else None,
+                         audit_db_path=Path(args.audit_db) if args.audit_db else default_audit_path())
     if sink is not None:
         print(f"audit-only: nothing is blocked or changed; counts and fingerprints go to {sink.path}", file=sys.stderr)
     serve(config)
@@ -372,6 +373,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return EXIT_OK if healthy else EXIT_ERROR
 
 
+def cmd_web_panel(args: argparse.Namespace) -> int:
+    return launcher.run_web_panel(args.port, Path(args.data_dir), open_browser=not args.no_browser, seconds=args.seconds)
+
+
 def cmd_build_standalone(args: argparse.Namespace) -> int:
     return embed_builder.main_build(args.python_embed_dir, args.out)
 
@@ -616,6 +621,13 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--policy", default=None, help="policy file to validate (default ./veritas_policy.json if present)")
     doc.add_argument("--json", action="store_true", help="machine-readable result")
     doc.set_defaults(run=cmd_doctor)
+
+    wp = sub.add_parser("web-panel", help="headless proxy plus the local web cockpit in your browser (no Tk, no window toolkit)")
+    wp.add_argument("--port", type=int, default=None, help="loopback port (default: from config.json, else 8787)")
+    wp.add_argument("--data-dir", default="data", help="folder for config.json and the ledgers (default ./data)")
+    wp.add_argument("--no-browser", action="store_true", help="do not open the browser (tests, servers)")
+    wp.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (0 = until Ctrl+C)")
+    wp.set_defaults(run=cmd_web_panel)
 
     bs = sub.add_parser("build-standalone", help="zero-Python customer zip from a Windows embeddable Python folder (no network, no admin)")
     bs.add_argument("--python-embed-dir", required=True, help="unpacked python-3.12.x-embed-amd64 folder (python.exe and python3xx._pth)")

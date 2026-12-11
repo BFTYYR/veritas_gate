@@ -12,6 +12,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import sqlite3
@@ -30,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 from veritas_gate import __version__, snippets
 from veritas_gate.airlock import file_airlock
 from veritas_gate.airlock.clipboard_watchdog import WATCH_MODES, ClipboardPort, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_exporter
+from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
 from veritas_gate.audit.audit_mode import AuditSink
 from veritas_gate.audit.compliance_report import percentile
 from veritas_gate.audit.ledger import MODES, Ledger
@@ -38,12 +39,14 @@ from veritas_gate.engine import exfil_guard
 from veritas_gate.engine.detectors import LLM_RISK_KINDS
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_json, scan_json, tokenize_json
 from veritas_gate.policy.budget_guard import QuotaTracker, provider_host_allowed
-from veritas_gate.policy.profiles import get_profile
+from veritas_gate.policy.profiles import PROFILE_NAMES, get_profile
 from veritas_gate.policy.rules import PolicyRules
 from veritas_gate.proxy.sse import SSEDetokenizer
 from veritas_gate.web import cockpit
 
 PROVIDER_ROUTES = {"/v1/chat/completions": "openai", "/v1/responses": "openai", "/v1/messages": "anthropic"}
+COCKPIT_MODES = {"audit-only": "AUDIT_ONLY", "enforce": "BLOCK_ON_LEAK"}
+COCKPIT_REDACTION = {"mask": "token", "fpe": "fpe"}
 DEFAULT_UPSTREAMS = {"openai": "https://api.openai.com", "anthropic": "https://api.anthropic.com"}
 FORWARD_HEADERS = ("authorization", "x-api-key", "anthropic-version", "anthropic-beta", "openai-organization", "openai-project", "accept", "user-agent")
 TOKEN_HEADER = "X-VeritasGate-Token"
@@ -76,6 +79,8 @@ class ProxyConfig:
     audit_sink: AuditSink | None = None  # passive audit: in AUDIT_ONLY every request body is queued here (counts + fingerprints, never a raw value)
     profile: str = "default"  # policy profile name (veritas_gate.policy.profiles); unknown names are rejected by the CLI before this is built
     aegis_lock: Path | None = None  # read-only supply-chain lock to verify; None: NOT_CONFIGURED
+    audit_db_path: Path | None = None  # where the cockpit may start the audit sink when it switches to audit-only
+    config_path: Path | None = None  # config.json the cockpit writes (mode, profile, redaction_mode) atomically; None: not saved
 
 
 def _is_blocked_address(address: str) -> bool:
@@ -210,6 +215,62 @@ class ProxyApp:
         with self._lock:
             self._mode = mode
 
+    @property
+    def profile(self):
+        return get_profile(self.config.profile)
+
+    def apply_config(self, mode: str, profile: str, redaction_mode: str) -> dict:
+        """Validate, switch the running proxy at once, then save config.json atomically. ValueError (nothing changed) on any bad choice."""
+        if mode not in COCKPIT_MODES or profile not in PROFILE_NAMES or redaction_mode not in COCKPIT_REDACTION:
+            raise ValueError("mode, profile or redaction_mode is not an allowed choice")
+        wanted, chosen = COCKPIT_MODES[mode], get_profile(profile)
+        sink = self.config.audit_sink
+        if wanted == "AUDIT_ONLY" and (sink is None or profile != self.config.profile):
+            if self.config.audit_db_path is None and sink is None:
+                raise ValueError("no audit database is configured for audit-only")
+            target = sink.path if sink is not None else self.config.audit_db_path
+            if sink is not None:
+                sink.close()
+            sink = AuditSink(target, self.config.policy, enterprise_kinds=True, kinds=chosen.kinds)
+        with self._lock:
+            self._mode = wanted
+            self.config.profile = profile
+            self.config.token_mode = COCKPIT_REDACTION[redaction_mode]
+            self.config.audit_sink = sink
+        return {"mode": mode, "profile": profile, "redaction_mode": redaction_mode, "saved": self._save_config(mode, profile, redaction_mode)}
+
+    def _save_config(self, mode: str, profile: str, redaction_mode: str) -> bool:
+        path = self.config.config_path
+        if path is None:
+            return False
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            stored = {}
+        stored = stored if isinstance(stored, dict) else {}
+        stored.update({"mode": mode, "profile": profile, "redaction_mode": redaction_mode})
+        scratch = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            scratch.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+            os.replace(scratch, path)
+        except OSError:
+            return False
+        return True
+
+    def audit_db(self) -> Path | None:
+        sink = self.config.audit_sink
+        if sink is not None:
+            sink.flush()
+            return sink.path
+        return self.config.audit_db_path if self.config.audit_db_path and self.config.audit_db_path.is_file() else None
+
+    def support_zip(self) -> bytes:
+        chain = self.ledger.verify_chain()
+        doctor = support_bundle.cockpit_doctor(chain.status, chain.ok, chain.entries)
+        files = support_bundle.build_files(doctor, support_bundle.installed_license_summary(), self.audit_db(), self.config.config_path)
+        return support_bundle.bundle_bytes(files)
+
     def watch_status(self) -> dict:
         if self.watchdog is None:
             return {"enabled": False, "mode": "AUTO_MASK", "events_total": 0, "events_kept": 0, "recent": [], "session_id": None, "last_error": None}
@@ -272,7 +333,6 @@ def _json_bytes(value: object) -> bytes:
 
 def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
     config = app.config
-    profile = get_profile(config.profile)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"  # streams are close-delimited: no chunk framing to get wrong
@@ -405,7 +465,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 sink = config.audit_sink
                 self._reply(200, _json_bytes({"audit_only": app.mode == "AUDIT_ONLY", "audit_enabled": sink is not None, "redaction_mode": "fpe" if config.token_mode == "fpe" else "mask",
                                               "audit": sink.status() if sink is not None else None,
-                                              "profile": profile.name, "supply_chain": aegis_seal.verify_lock(config.aegis_lock)}))
+                                              "profile": app.profile.name, "supply_chain": aegis_seal.verify_lock(config.aegis_lock)}))
             elif path == "/api/shadow-report":
                 if config.audit_sink is None:
                     self._error(404, "audit_disabled", "start the proxy with --mode audit-only to collect the audit ledger")
@@ -420,6 +480,19 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 else:
                     text, content_type = siem_exporter.export(app.ledger, fmt, __version__)
                     self._reply(200, text.encode("utf-8"), content_type, {"Content-Disposition": f'attachment; filename="veritas_gate_{fmt}.{"jsonl" if fmt == "ocsf" else "cef"}"'})
+            elif path == "/api/cockpit/export-siem":
+                fmt = (parse_qs(urlsplit(self.path).query).get("format") or ["jsonl"])[0]
+                db = app.audit_db()
+                if fmt not in ("cef", "jsonl"):
+                    self._error(400, "invalid_format", "format must be cef or jsonl")
+                elif db is None:
+                    self._error(404, "audit_disabled", "no audit database yet: start audit-only mode and use your AI tools first")
+                else:
+                    text = siem_export.export(db, fmt, app.profile.name)
+                    self._reply(200, text.encode("utf-8"), "text/plain; charset=utf-8",
+                                {"Content-Disposition": f'attachment; filename="veritas_gate_siem.{"cef" if fmt == "cef" else "jsonl"}"'})
+            elif path == "/api/cockpit/support-bundle":
+                self._reply(200, app.support_zip(), "application/zip", {"Content-Disposition": 'attachment; filename="support_bundle.zip"'})
             elif path == "/api/clipboard-watch/status":
                 self._reply(200, _json_bytes(app.watch_status()))
             elif path == "/api/snippets":
@@ -440,6 +513,15 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._reply(200, _json_bytes({"mode": app.mode}))
                 elif body is not None:
                     self._error(400, "invalid_mode", f"mode must be one of {list(MODES)}")
+            elif path == "/api/cockpit/config":
+                body = self._read_json()
+                if isinstance(body, dict) and all(isinstance(body.get(k), str) for k in ("mode", "profile", "redaction_mode")):
+                    try:
+                        self._reply(200, _json_bytes(app.apply_config(body["mode"], body["profile"], body["redaction_mode"])))
+                    except ValueError as exc:
+                        self._error(400, "invalid_config", str(exc))
+                elif body is not None:
+                    self._error(400, "invalid_body", 'expected {"mode": "audit-only"|"enforce", "profile": <profile>, "redaction_mode": "mask"|"fpe"}')
             elif path == "/api/clipboard-watch/toggle":
                 body = self._read_json()
                 if isinstance(body, dict) and isinstance(body.get("enabled"), bool) and body.get("mode") in WATCH_MODES:
@@ -455,10 +537,10 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 if isinstance(body, dict) and isinstance(body.get("text"), str):
                     vault = SessionVault(config.token_mode)
-                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy, enterprise_kinds=True, kinds=profile.kinds)
+                    sanitized, counts = tokenize_json(body["text"], vault, rules=config.policy, enterprise_kinds=True, kinds=app.profile.kinds)
                     app.ledger.append(session_id=vault.session_id, provider="sandbox", mode=app.mode, counts=counts, action="REDACTED" if counts else "ALLOWED")
                     self._reply(200, _json_bytes({"sanitized": sanitized, "restored": detokenize_json(sanitized, vault), "counts": counts,
-                                                  "high_risk": any(k in profile.stopping_kinds for k in counts)}))
+                                                  "high_risk": any(k in app.profile.stopping_kinds for k in counts)}))
                 elif body is not None:
                     self._error(400, "invalid_body", 'expected {"text": "..."}')
             else:
@@ -543,7 +625,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 self._error(429, "VERITAS_QUOTA_EXCEEDED", f"agent quota exceeded ({verdict.reason}: {verdict.used}/{verdict.limit})")
                 return
             try:
-                outgoing, counts, action, blocked = screen_body(body, mode, vault, rules, kinds=profile.kinds, stop_kinds=profile.stopping_kinds)
+                outgoing, counts, action, blocked = screen_body(body, mode, vault, rules, kinds=app.profile.kinds, stop_kinds=app.profile.stopping_kinds)
             except (RecursionError, ValueError):
                 if config.fail_closed:
                     self._error(503, "veritas_gate_unavailable", "screening failed; the request was not forwarded (fail_closed)")

@@ -1,20 +1,26 @@
 """Windows desktop launcher: starts the gate without a console window, guards against a second instance, opens the cockpit."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from veritas_gate.audit import aegis_seal, shadow_report
+from veritas_gate.audit.audit_mode import AuditSink
 from veritas_gate.installer import windows_installer as wi
-from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
+from veritas_gate.policy.profiles import get_profile
+from veritas_gate.proxy.llm_proxy import COCKPIT_MODES, COCKPIT_REDACTION, ProxyConfig, create_server, serve
 
 DEFAULT_PORT = 8787
 PID_FILE = Path.home() / ".veritas_gate" / "veritas_gate.pid"
@@ -259,3 +265,70 @@ class VeritasLauncherController:
         target_dir.mkdir(parents=True, exist_ok=True)
         out, _seal = shadow_report.build(db, target_dir / REPORT_NAME, days=days, supply_chain=aegis_seal.inspect_lock(None))
         return out
+
+
+# ---------------------------------------------------------------------------------------------- web panel (no Tk: embeddable Python has none)
+def load_panel_config(data_dir: Path) -> dict:
+    """config.json of the web panel: mode, profile, redaction_mode and port only; anything invalid falls back to the safe default."""
+    defaults = {"mode": "audit-only", "profile": "default", "redaction_mode": "mask", "port": DEFAULT_PORT}
+    try:
+        stored = json.loads((data_dir / wi.CONFIG_NAME).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return defaults
+    merged = {**defaults, **{key: stored[key] for key in defaults if isinstance(stored, dict) and key in stored}}
+    try:
+        wi.validate_choices(merged["mode"], merged["profile"], merged["redaction_mode"], merged["port"])
+    except wi.InstallerError:
+        return defaults
+    return merged
+
+
+def _wait_healthy(url: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url + "api/health", timeout=2) as response:
+                if response.status == 200:
+                    return True
+        except (urllib.error.URLError, OSError):
+            time.sleep(0.1)
+    return False
+
+
+def run_web_panel(port: int | None, data_dir: Path, *, open_browser: bool = True, seconds: float = 0.0, stop: threading.Event | None = None,
+                  opener: Callable[[str], object] = webbrowser.open, health_timeout: float = 10.0, out: Callable[[str], None] = print) -> int:
+    """Start the headless loopback proxy, wait for /api/health, then open the web cockpit. Runs until Ctrl+C, `seconds`, or `stop`."""
+    cfg = load_panel_config(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    profile = get_profile(cfg["profile"])
+    audit_db = data_dir / "audit_ledger.db"
+    sink = AuditSink(audit_db, None, enterprise_kinds=True, kinds=profile.kinds) if cfg["mode"] == "audit-only" else None
+    config = ProxyConfig(host=LOOPBACK, port=cfg["port"] if port is None else port, mode=COCKPIT_MODES[cfg["mode"]], token_mode=COCKPIT_REDACTION[cfg["redaction_mode"]],
+                         ledger_path=data_dir / "ledger.db", audit_sink=sink, profile=profile.name, audit_db_path=audit_db, config_path=data_dir / wi.CONFIG_NAME)
+    try:
+        server, _app = create_server(config)
+    except OSError as exc:
+        out(f"the web panel could not start: {exc.strerror or 'OS error'}")
+        if sink is not None:
+            sink.close()
+        return 1
+    url = f"http://{LOOPBACK}:{server.server_address[1]}/"
+    worker = threading.Thread(target=server.serve_forever, name="veritas-web-panel", daemon=True)
+    worker.start()
+    try:
+        if not _wait_healthy(url, health_timeout):
+            out("the web panel did not become healthy in time")
+            return 1
+        out(f"READY {url}")
+        if open_browser:
+            opener(url)
+        waiter = stop or threading.Event()
+        with contextlib.suppress(KeyboardInterrupt):
+            waiter.wait(seconds if seconds > 0 else None)
+        return 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+        if config.audit_sink is not None:
+            config.audit_sink.close()

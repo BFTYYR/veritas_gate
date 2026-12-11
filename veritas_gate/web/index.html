@@ -131,6 +131,29 @@
       <p id="siem-status" class="note" role="status">Yalnız sayılar ve özetler dışa aktarılır; kişisel veri yoktur.</p>
     </section>
 
+    <section aria-labelledby="h-manage">
+      <h2 id="h-manage">Yönetim</h2>
+      <p class="facts">Ayar anında uygulanır ve <code>config.json</code> dosyasına kaydedilir. Yalnız bu bilgisayardan erişilir.</p>
+      <div class="manage-grid">
+        <label class="field" for="cfg-mode"><span>Mod</span>
+          <select id="cfg-mode"><option value="audit-only">Yalnız denetle (audit-only)</option><option value="enforce">Engelle (enforce)</option></select>
+        </label>
+        <label class="field" for="cfg-profile"><span>Sektör profili</span>
+          <select id="cfg-profile"></select>
+        </label>
+        <label class="field" for="cfg-redaction"><span>Maskeleme</span>
+          <select id="cfg-redaction"><option value="mask">Jeton (mask)</option><option value="fpe">Biçim korumalı (fpe)</option></select>
+        </label>
+      </div>
+      <div class="actions">
+        <button type="button" id="cfg-save" class="btn primary">Ayarı uygula ve kaydet</button>
+        <button type="button" id="dl-cef" class="btn">SIEM: CEF indir</button>
+        <button type="button" id="dl-jsonl" class="btn">SIEM: JSONL indir</button>
+        <button type="button" id="dl-bundle" class="btn">Destek paketini indir</button>
+      </div>
+      <p id="manage-status" class="note" role="status">Dışa aktarımlarda yalnız sayılar ve parmak izleri vardır; ham kişisel veri yoktur.</p>
+    </section>
+
     <section aria-labelledby="h-connect">
       <h2 id="h-connect">30 saniyede bağla</h2>
       <button type="button" id="connect-toggle" class="btn" aria-expanded="false" aria-controls="connect-panel">Bağlantı ayarlarını göster</button>

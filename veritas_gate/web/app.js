@@ -311,6 +311,51 @@
   $("siem-ocsf").addEventListener("click", () => siem("ocsf", "veritas_gate_ocsf_1.9.0.jsonl"));
   $("siem-cef").addEventListener("click", () => siem("cef", "veritas_gate_arcsight.cef"));
 
+  // ---- management panel (config, SIEM, support bundle) -------------------------------------------------------
+  const PROFILES = ["default", "agency-code", "legal-nda", "finance-kvkk", "strict-all"];
+  const authHeaders = () => (token ? { "X-VeritasGate-Token": token } : {});
+  for (const name of PROFILES) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    $("cfg-profile").appendChild(option);
+  }
+  async function saveConfig() {
+    const status = $("manage-status");
+    const body = { mode: $("cfg-mode").value, profile: $("cfg-profile").value, redaction_mode: $("cfg-redaction").value };
+    try {
+      const result = await api("/api/cockpit/config", { method: "POST", body: JSON.stringify(body) });
+      status.textContent = result.status === 200
+        ? "Uygulandı: " + result.body.mode + " · " + result.body.profile + " · " + result.body.redaction_mode + (result.body.saved ? " (kaydedildi)" : " (kaydedilemedi)")
+        : "Ayar reddedildi (" + result.status + ")";
+    } catch (error) {
+      status.textContent = "Ayar uygulanamadı: sunucuya ulaşılamıyor";
+    }
+    refresh();
+  }
+  async function managedDownload(path, name) {
+    const status = $("manage-status");
+    status.textContent = "Hazırlanıyor…";
+    try {
+      const response = await fetch(path, { headers: authHeaders(), cache: "no-store" });
+      if (response.status !== 200) { status.textContent = "İndirilemedi (" + response.status + ")"; return; }
+      saveBlob(await response.blob(), name);
+      status.textContent = "İndirildi: " + name;
+    } catch (error) {
+      status.textContent = "İndirilemedi: sunucuya ulaşılamıyor";
+    }
+  }
+  $("cfg-save").addEventListener("click", saveConfig);
+  $("dl-cef").addEventListener("click", () => managedDownload("/api/cockpit/export-siem?format=cef", "veritas_gate_siem.cef"));
+  $("dl-jsonl").addEventListener("click", () => managedDownload("/api/cockpit/export-siem?format=jsonl", "veritas_gate_siem.jsonl"));
+  $("dl-bundle").addEventListener("click", () => managedDownload("/api/cockpit/support-bundle", "support_bundle.zip"));
+  api("/api/audit-status").then((result) => {
+    if (result.status !== 200) return;
+    $("cfg-profile").value = result.body.profile;
+    $("cfg-redaction").value = result.body.redaction_mode;
+    $("cfg-mode").value = result.body.audit_only ? "audit-only" : "enforce";
+  }).catch(() => {});
+
   async function refreshPolicy() {
     const result = await api("/api/policy");
     if (result.status !== 200) return;

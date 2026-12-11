@@ -5,8 +5,8 @@
 The embeddable Python (downloaded by the vendor beforehand; this tool never touches the network) is copied into `python\\`, its
 `python3xx._pth` gets `..\\app` appended so the bundled package is importable, and the clean `veritas_gate` package goes into `app\\`.
 The finished archive is re-opened and refused (exit 1, file removed) if a forbidden member (tests, .git, secrets, keys, env files,
-bytecode, databases) is inside, so `CLEAN=True` is measured, not promised. The 'Open_Control_Panel' window needs tkinter, which the
-embeddable distribution does not ship; the two other batch files do not.
+bytecode, databases) is inside, so `CLEAN=True` is measured, not promised. 'Open_Control_Panel.bat' starts the Tk-free web cockpit (`web-panel`), so
+the missing tkinter of the embeddable distribution does not matter.
 """
 from __future__ import annotations
 
@@ -35,9 +35,11 @@ BATCH_FILES = {
     ),
     "Open_Control_Panel.bat": (
         "@echo off\n"
-        "rem VERITAS-GATE control panel (needs a Python that includes tkinter).\n"
+        "rem VERITAS-GATE web cockpit: starts the loopback gateway, waits until it is healthy and opens your browser. No Tk, no elevation.\n"
         "cd /d \"%~dp0\"\n"
-        "start \"\" .\\python\\pythonw.exe -B launch_veritas_gate.pyw\n"
+        "if not exist data mkdir data\n"
+        ".\\python\\python.exe -B -m veritas_gate web-panel --data-dir data\n"
+        "pause\n"
     ),
     "Export_7Day_Risk_Report.bat": (
         "@echo off\n"

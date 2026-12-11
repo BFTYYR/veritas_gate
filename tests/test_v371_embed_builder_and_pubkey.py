@@ -51,7 +51,7 @@ def test_standalone_zip_is_clean_patched_and_crlf(tmp_path, embed_dir):
             assert raw.count(b"\r\n") == raw.count(b"\n") > 3 and b"runas" not in raw.lower() and b"admin" not in raw.lower().replace(b"administrator", b"")
         start = archive.read(f"{top}/Start_VeritasGate_Pilot.bat").decode("ascii")
         assert r".\python\python.exe -B -m veritas_gate" in start and "--mode audit-only" in start and "127.0.0.1" in start
-        assert r".\python\pythonw.exe -B launch_veritas_gate.pyw" in archive.read(f"{top}/Open_Control_Panel.bat").decode("ascii")
+        assert r".\python\python.exe -B -m veritas_gate web-panel" in archive.read(f"{top}/Open_Control_Panel.bat").decode("ascii")
         assert "audit-report" in archive.read(f"{top}/Export_7Day_Risk_Report.bat").decode("ascii")
         manifest = archive.read(f"{top}/SHA256_MANIFEST.txt").decode("utf-8").splitlines()
         assert len(manifest) == len(names) - 1 and all(len(line.split("  ")[0]) == 64 for line in manifest)
