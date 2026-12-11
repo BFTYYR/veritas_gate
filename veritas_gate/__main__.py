@@ -18,9 +18,12 @@ from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
 from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
-from veritas_gate.audit.audit_mode import AuditSink, default_audit_path
+from veritas_gate.audit.audit_mode import AuditSink, clean_label, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
+from veritas_gate.collector import fleet_report
+from veritas_gate.collector import server as collector_server
+from veritas_gate.collector.client import CollectorClient
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
 from veritas_gate.installer import embed_builder, windows_installer
 from veritas_gate.licensing import offline_license
@@ -115,7 +118,34 @@ def cmd_serve(args: argparse.Namespace) -> int:
                          audit_db_path=Path(args.audit_db) if args.audit_db else default_audit_path())
     if sink is not None:
         print(f"audit-only: nothing is blocked or changed; counts and fingerprints go to {sink.path}", file=sys.stderr)
-    serve(config)
+    sender = None
+    if args.collector_url:  # opt-in only: without --collector-url no collector object exists and no request is ever made
+        try:
+            sender = CollectorClient(args.collector_url, os.environ.get(args.collector_token_env, ""), config.audit_db_path, endpoint_id=args.endpoint_id or clean_label(socket.gethostname(), "endpoint"),
+                                     department=args.department, profile=profile.name, aegis_status=lambda: aegis_seal.verify_lock(config.aegis_lock)["status"])
+        except ValueError as exc:
+            print(f"collector refused: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        config.collector = sender
+        sender.start()
+    try:
+        serve(config)
+    finally:
+        if sender is not None:
+            sender.stop()
+    return EXIT_OK
+
+
+def cmd_collector_serve(args: argparse.Namespace) -> int:
+    return collector_server.serve_collector(args.host, args.port, args.db, args.token_env)
+
+
+def cmd_fleet_report(args: argparse.Namespace) -> int:
+    if not Path(args.db).is_file():
+        print(f"no fleet database at {args.db}; run `collector-serve` and let endpoints report first", file=sys.stderr)
+        return EXIT_ERROR
+    out, seal, summary = fleet_report.build(args.db, args.out)
+    print(json.dumps({"report": str(out), "endpoints": summary["endpoints"], "score": summary["score"], "seal_sha256": seal, "file_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}))
     return EXIT_OK
 
 
@@ -527,6 +557,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--token", default=None, help="optional local bearer token (or env VERITAS_GATE_TOKEN)")
     serve_p.add_argument("--token-mode", default="token", choices=["token", "fpe"])
     serve_p.add_argument("--policy", default=None, help="veritas_policy.json (default: ./veritas_policy.json if present)")
+    serve_p.add_argument("--collector-url", default=None, help="OPT-IN: send 0-PII event counts to this collector (http/https). Off by default: no network request without it")
+    serve_p.add_argument("--collector-token-env", default="VERITAS_COLLECTOR_TOKEN", help="name of the environment variable that holds the collector token")
+    serve_p.add_argument("--endpoint-id", default=None, help="name of this computer in the fleet (default: host name)")
+    serve_p.add_argument("--department", default="unassigned", help="department label sent with the events")
     serve_p.add_argument("--fail-open", action="store_true", help="forward even when screening or the ledger fails (default: fail closed, HTTP 503)")
     serve_p.add_argument("--require-license", default=None, help="VG1. license (token or file) that must cover this command's features; exit 2 otherwise")
     serve_p.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
@@ -621,6 +655,18 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--policy", default=None, help="policy file to validate (default ./veritas_policy.json if present)")
     doc.add_argument("--json", action="store_true", help="machine-readable result")
     doc.set_defaults(run=cmd_doctor)
+
+    cs = sub.add_parser("collector-serve", help="central 0-PII fleet collector (POST /v1/ingest, GET /v1/fleet-summary)")
+    cs.add_argument("--host", default="127.0.0.1")
+    cs.add_argument("--port", type=int, default=8899)
+    cs.add_argument("--db", required=True, help="fleet database (SQLite WAL)")
+    cs.add_argument("--token-env", default="VERITAS_COLLECTOR_TOKEN", help="environment variable holding the shared token (at least 16 characters)")
+    cs.set_defaults(run=cmd_collector_serve)
+
+    fr = sub.add_parser("fleet-report", help="sealed A4 CISO report for the whole fleet from the collector database")
+    fr.add_argument("--db", required=True)
+    fr.add_argument("--out", required=True)
+    fr.set_defaults(run=cmd_fleet_report)
 
     wp = sub.add_parser("web-panel", help="headless proxy plus the local web cockpit in your browser (no Tk, no window toolkit)")
     wp.add_argument("--port", type=int, default=None, help="loopback port (default: from config.json, else 8787)")

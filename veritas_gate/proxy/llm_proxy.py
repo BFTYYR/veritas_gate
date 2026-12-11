@@ -80,6 +80,7 @@ class ProxyConfig:
     profile: str = "default"  # policy profile name (veritas_gate.policy.profiles); unknown names are rejected by the CLI before this is built
     aegis_lock: Path | None = None  # read-only supply-chain lock to verify; None: NOT_CONFIGURED
     audit_db_path: Path | None = None  # where the cockpit may start the audit sink when it switches to audit-only
+    collector: Any = None  # opt-in fleet sender (collector.client.CollectorClient); None: no network at all
     config_path: Path | None = None  # config.json the cockpit writes (mode, profile, redaction_mode) atomically; None: not saved
 
 
@@ -465,7 +466,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 sink = config.audit_sink
                 self._reply(200, _json_bytes({"audit_only": app.mode == "AUDIT_ONLY", "audit_enabled": sink is not None, "redaction_mode": "fpe" if config.token_mode == "fpe" else "mask",
                                               "audit": sink.status() if sink is not None else None,
-                                              "profile": app.profile.name, "supply_chain": aegis_seal.verify_lock(config.aegis_lock)}))
+                                              "profile": app.profile.name, "supply_chain": aegis_seal.verify_lock(config.aegis_lock),
+                                              "collector": config.collector.status() if config.collector is not None else None}))
             elif path == "/api/shadow-report":
                 if config.audit_sink is None:
                     self._error(404, "audit_disabled", "start the proxy with --mode audit-only to collect the audit ledger")
