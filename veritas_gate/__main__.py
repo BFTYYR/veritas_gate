@@ -17,7 +17,7 @@ from veritas_gate import __version__, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_exporter
+from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter
 from veritas_gate.audit.audit_mode import AuditSink, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
@@ -365,7 +365,16 @@ def cmd_vault_purge(args: argparse.Namespace) -> int:
 
 
 def cmd_export_siem(args: argparse.Namespace) -> int:
-    text, _ = siem_exporter.export(_ledger(args), args.format, __version__)
+    if args.db or args.format == "jsonl":
+        try:
+            if not args.db:
+                raise siem_export.SiemExportError("jsonl needs --db <audit_ledger.db>")
+            text = siem_export.export(args.db, args.format, get_profile(args.profile).name)
+        except (siem_export.SiemExportError, ProfileError) as exc:
+            print(f"export-siem refused: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+    else:
+        text, _ = siem_exporter.export(_ledger(args), args.format, __version__)
     if args.out:
         _write_atomic(Path(args.out), text.encode("utf-8"))
         print(f"{args.format} export written: {args.out}", file=sys.stderr)
@@ -530,7 +539,9 @@ def build_parser() -> argparse.ArgumentParser:
     ufile.set_defaults(run=cmd_unmask_file)
 
     siem = sub.add_parser("export-siem", help="export the ledger as OCSF 1.9.0 JSONL or ArcSight CEF (counts and hashes only)")
-    siem.add_argument("--format", default="ocsf", choices=["ocsf", "cef"])
+    siem.add_argument("--format", default="ocsf", choices=["ocsf", "cef", "jsonl"], help="ocsf/cef: hash-chained ledger; with --db: cef or jsonl (ECS) from the audit-only database")
+    siem.add_argument("--db", default=None, help="audit_ledger.db from `serve --mode audit-only` (counts and fingerprints only)")
+    siem.add_argument("--profile", default="default", help="profile label written into each event (with --db)")
     siem.add_argument("--out", default=None)
     siem.set_defaults(run=cmd_export_siem)
 

@@ -192,6 +192,16 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
+## v3.6 Final: `aegis.lock/1`, `pack`, SIEM CEF/ECS, regülasyon eşlemesi
+
+- **`aegis.lock/1` birebir:** `audit/aegis_seal.py` artık dondurulmuş sözleşmeyi (`schema`, `tool_version`, `subject`, `files`, `graph`, `seal`) alan alan doğrular; `tool_version` pinlenmez (herhangi bir sürüm, mührün içinde doğrulanır). Bozuk, eksik veya 1 bayt değişmiş kilit `TAMPERED`, verilmemişse `NOT_CONFIGURED` olur; çıktıda yol veya traceback yoktur.
+- **A4 mührü AEGIS'i kapsar:** kilit verildiğinde `status`, `locked_files`, `verdict`, `seal_short` rapor mührünün içine girer; HTML'deki AEGIS satırını elle değiştirmek mührü artık tutmaz. Kilit verilmezse mühür v3.4 ile aynıdır.
+- **`pack`:** `python -m veritas_gate pack <klasör> --out pack.md [--map-out harita.html] [--max-tokens 16000] [--redaction-mode mask|fpe] [--strict]`. `.env*`, `secrets/`, `.git/`, `*.pem|key|p12`, `__pycache__/`, `node_modules/`, ikili ve 256 KB üstü dosyalar paketlenmez (sayaç: `skipped_sensitive`). Kalan metin proxy ile aynı dedektörlerle maskelenir. Bütçe daralınca küçük çekirdek dosyalar tam, kalan `.py` dosyaları yalnız `ast.parse` imza iskeleti olarak girer; paket SHA-256 mühürlüdür. `--strict`: maskeleme sonrası kaynaktan tek bir ham değer kalırsa veya yasaklı yol açıkça hedeflenirse `exit 2` ve **0 bayt** yazılır. `fpe` kipinde sahte değerler her koşuda farklıdır (anahtar oturuma özeldir); `mask` kipi birebir tekrarlanır.
+- **Kanıt haritası (`--map-out`):** gerçek import ve çağrı ilişkileri `ast.parse` ile çıkarılır, her satırda `kaynak.py:satır -> hedef` etiketi vardır; tek dosya, betiksiz, CDN'siz, satır içi stilsiz.
+- **SIEM:** `python -m veritas_gate export-siem --db audit_ledger.db --format cef|jsonl --out olaylar.cef` (ArcSight `CEF:0|VeritasGate|ShadowAIDLP|3.6|...` veya ECS 8.11 JSONL). Yalnız zaman, uygulama, hedef, tür, adet, 8 haneli parmak izi, önem, profil ve karar yazılır; CEF başlık ve uzantı değerlerinde `\`, `|`, `=` ve satır sonu kaçırılır.
+- **A4 raporu:** "Regülasyon Eşleme Özeti" tablosu (KVKK Madde 12, EU AI Act Madde 50 / 2 Ağustos 2026, 2 Aralık 2026) raporun kendi sayılarını teknik kanıt olarak eşler; hukuki görüş değildir, tarihleri ve maddeleri hukuk danışmanınızla teyit edin.
+- **Başlangıç kısayolu:** `install_veritas_startup.ps1` oturum açılışında Tk panelini değil `launch_veritas_gate.pyw --proxy` ile başsız proxy'yi başlatır.
+
 ## SIEM export, doctor, bundle, benchmark
 
 ```powershell

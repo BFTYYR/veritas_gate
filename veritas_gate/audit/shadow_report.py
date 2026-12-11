@@ -121,6 +121,23 @@ def _supply_chain_block(lock: dict | None) -> str:
     return f'<h2>Supply-Chain Lock Status</h2>\n<p class="{cls}" data-state="{_esc(status)}">{text}</p>'
 
 
+def _regulation_block(summary: dict, seal: str) -> str:
+    """Regulation mapping summary: which numbers in this report are technical evidence for which obligation. Not legal advice."""
+    totals, meta = summary["totals"], summary["telemetry"]
+    rows = (
+        ("KVKK Madde 12", "Veri güvenliği: yetkisiz aktarımın önlenmesi",
+         f'{totals["leaks"]} hassas değer çıkışı ve {totals["distinct_values"]} farklı parmak izi sayıldı; ham değer tutulmadı.'),
+        ("KVKK Madde 12", "Denetim izi ve bütünlük", f'Telemetri bütünlüğü %{meta["completeness_pct"]}; rapor SHA-256 mühürlü ({seal[:12]}).'),
+        ("EU AI Act Madde 50 · 2 Ağustos 2026", "Şeffaflık ve yapay zekâ envanteri",
+         f'{len(summary["apps"])} uygulama ve {len(summary["by_host"])} yapay zekâ hedefi listelendi; envanter girdisi olarak kullanılabilir.'),
+        ("EU AI Act · 2 Aralık 2026", "Yasaklı uygulamalar",
+         "Erişilen uygulamalar ve hedefler listelendi; kullanım amacının sınıflandırması kurumun sorumluluğundadır."),
+    )
+    body = "".join(f"<tr><td>{_esc(law)}</td><td>{_esc(topic)}</td><td>{_esc(evidence)}</td></tr>" for law, topic, evidence in rows)
+    return (f'<h2>Regülasyon Eşleme Özeti</h2>\n<table><thead><tr><th>Düzenleme</th><th>Konu</th><th>Bu raporun teknik kanıtı</th></tr></thead><tbody>{body}</tbody></table>\n'
+            '<p class="small">Bu tablo hukuki görüş değil, teknik kanıt eşlemesidir; madde numaralarını ve tarihleri hukuk danışmanınızla teyit edin.</p>')
+
+
 def _telemetry_line(summary: dict) -> str:
     """Telemetry integrity: how many observed requests were really scanned. Any drop turns the line into a visible warning."""
     meta = summary["telemetry"]
@@ -169,6 +186,7 @@ def render(summary: dict, generated_at: datetime | None = None, supply_chain: di
 <h2>KVKK / GDPR maruziyet kırılımı</h2>
 <table><thead><tr><th>Kategori</th><th class="num">Adet</th></tr></thead><tbody>{categories}</tbody></table>
 <p class="small">Bu kırılım bir hukuki değerlendirme değil, hangi veri ailesinin kaç kez çıkmak istediğinin sayımıdır; kişisel veri işleme yükümlülüklerinin sınıflandırmasını hukuk danışmanınız yapmalıdır.</p>
+{_regulation_block(summary, seal)}
 <h2 id="gecis">Önerilen üç aşamalı geçiş</h2>
 <ol class="steps">
 <li><b>Pasif denetim (ilk 14 gün):</b> <code>veritas-gate serve --mode audit-only</code>. Kimse engellenmez, bu rapor her hafta yenilenir.</li>
