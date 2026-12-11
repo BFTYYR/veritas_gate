@@ -17,7 +17,7 @@ from veritas_gate import __version__, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter
+from veritas_gate.audit import aegis_seal, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
 from veritas_gate.audit.audit_mode import AuditSink, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
@@ -310,7 +310,19 @@ def _wal_state(path: Path) -> dict:
     return {"journal_mode": mode, "wal": mode == "wal", "detail": mode}
 
 
-def cmd_doctor(args: argparse.Namespace) -> int:
+def _license_summary() -> dict:
+    """Installed license, summarised without the token, organisation or key (a missing license is a normal state)."""
+    path = offline_license.default_license_path()
+    if not path.is_file():
+        return {"valid": False, "code": "NO_LICENSE", "tier": None, "exp": None, "seats": None, "features": []}
+    try:
+        keys = offline_license.load_public_keys(None)
+    except (OSError, ValueError):
+        keys = {}
+    return offline_license.status_summary(offline_license.verify_token(offline_license.read_token(str(path)), keys))
+
+
+def _doctor_collect(args: argparse.Namespace) -> tuple[list[tuple[str, bool, str]], bool, dict]:
     checks: list[tuple[str, bool, str]] = [("python >= 3.12", sys.version_info >= (3, 12), sys.version.split()[0])]
     ledger = _ledger(args)
     chain = ledger.verify_chain()
@@ -334,18 +346,42 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append(("clipboard backend", True, "windows"))
     except OSError as exc:
         checks.append(("clipboard backend", False, str(exc)))
+    external = support_bundle.external_dependencies()
+    fpe = support_bundle.fpe_self_check()
+    license_info = _license_summary()
+    checks.append(("external dependencies", not external, "0" if not external else ", ".join(external)))
+    checks.append(("fpe self-check", fpe["ok"], fpe["detail"]))
+    checks.append(("license", True, f"{license_info['code']}" + (f" ({license_info['tier']})" if license_info["tier"] else "")))
     healthy = all(ok for _, ok, _ in checks)
+    payload = {"verdict": "PASS" if healthy else "FAIL", "version": __version__,
+               "checks": [{"name": name, "ok": ok, "detail": detail} for name, ok, detail in checks],
+               "port": {"number": args.port, "free": port_free}, "sqlite": wal,
+               "chain": {"status": chain.status, "ok": chain.ok, "entries": chain.entries, "head_hash": chain.head_hash},
+               "policy": policy, "hooks": repo, "dependencies": {"external": external, "count": len(external)}, "fpe": fpe, "license": license_info}
+    return checks, healthy, payload
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    checks, healthy, payload = _doctor_collect(args)
     if args.json:
-        print(json.dumps({"verdict": "PASS" if healthy else "FAIL", "version": __version__,
-                          "checks": [{"name": name, "ok": ok, "detail": detail} for name, ok, detail in checks],
-                          "port": {"number": args.port, "free": port_free}, "sqlite": wal,
-                          "chain": {"status": chain.status, "ok": chain.ok, "entries": chain.entries, "head_hash": chain.head_hash},
-                          "policy": policy, "hooks": repo}, ensure_ascii=False, indent=2))
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return EXIT_OK if healthy else EXIT_ERROR
     width = max(len(name) for name, _, _ in checks)
     for name, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL'}  {name:<{width}}  {detail}")
     return EXIT_OK if healthy else EXIT_ERROR
+
+
+def cmd_support_bundle(args: argparse.Namespace) -> int:
+    """One zip for the vendor: counters and health only. Doctor details (paths, hashes) are dropped before bundling."""
+    checks, _healthy, payload = _doctor_collect(args)
+    safe = {"verdict": payload["verdict"], "version": payload["version"], "checks": [{"name": name, "ok": ok} for name, ok, _ in checks],
+            "chain": {"status": payload["chain"]["status"], "ok": payload["chain"]["ok"], "entries": payload["chain"]["entries"]},
+            "dependencies": payload["dependencies"], "fpe": payload["fpe"], "sqlite": {"wal": payload["sqlite"]["wal"]}}
+    files = support_bundle.build_files(safe, payload["license"], Path(args.db) if args.db else default_audit_path(), Path(args.config) if args.config else None)
+    out = support_bundle.write_bundle(Path(args.out), files)
+    print(json.dumps({"bundle": str(out), "files": sorted(files), "bytes": out.stat().st_size, "doctor": safe["verdict"]}, ensure_ascii=False))
+    return EXIT_OK
 
 
 def cmd_export_report(args: argparse.Namespace) -> int:
@@ -576,6 +612,14 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--policy", default=None, help="policy file to validate (default ./veritas_policy.json if present)")
     doc.add_argument("--json", action="store_true", help="machine-readable result")
     doc.set_defaults(run=cmd_doctor)
+
+    sb = sub.add_parser("support-bundle", help="zip of counters and health for the vendor (no PII, no keys, no ledger rows)")
+    sb.add_argument("--out", required=True, help="bundle file (.zip)")
+    sb.add_argument("--db", default=None, help="audit_ledger.db whose counters are included (default ~/.veritas_gate/audit_ledger.db)")
+    sb.add_argument("--config", default=None, help="config.json to include (only mode, profile, redaction_mode and port are kept)")
+    sb.add_argument("--port", type=int, default=8787)
+    sb.add_argument("--policy", default=None)
+    sb.set_defaults(run=cmd_support_bundle, json=False)
 
     exp = sub.add_parser("export-report", help="KVKK/GDPR summary report (counts only, no secrets)")
     exp.add_argument("--out", default=None)

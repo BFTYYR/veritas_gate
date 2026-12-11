@@ -183,4 +183,4 @@ def test_module_entry_point_returns_real_exit_codes(tmp_path):
     broken = subprocess.run([*base, "verify-chain"], cwd=ROOT, capture_output=True, text=True, timeout=60, check=False)
     assert broken.returncode == 2 and json.loads(broken.stdout)["status"] == "TAMPER_DETECTED"
     version = subprocess.run([sys.executable, "-B", "-m", "veritas_gate", "--version"], cwd=ROOT, capture_output=True, text=True, timeout=60, check=False)
-    assert version.returncode == 0 and version.stdout.strip() == "3.6.1"
+    assert version.returncode == 0 and version.stdout.strip() == "3.7.0"

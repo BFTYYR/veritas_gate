@@ -192,7 +192,15 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.6.1
+## v3.7.0
+
+- **Çevrimdışı ticari lisans (`VG1.`):** `VG1.<payload>.<imza>`; ECDSA P-256 / SHA-256, saf standart kütüphane, sunucusuz. `python -B -m veritas_gate license verify <token|dosya>` ve `license status`. Komutlar varsayılan olarak lisans istemez (v3.6.1 davranışı aynıdır); `--require-license <dosya>` verilirse `serve`, `pack`, `audit-report`, `export-siem` lisansın planını denetler (`pilot` < `team` < `enterprise`) ve yetmezse çıkış kodu 2 verir.
+- **Satıcı aracı:** `python -m veritas_gate.tools.fulfill_order keygen|issue`. Özel anahtar depo içine veya herhangi bir git çalışma ağacına yazılamaz ve okunamaz (reddedilir, çıkış 2). Satıcı genel anahtarı `license_pub.pem` olarak dağıtılır ya da `EMBEDDED_PUBLIC_KEYS` içine konur; depoda hiçbir anahtar yoktur.
+- **`support-bundle --out destek.zip`:** sürüm, Python/OS özeti, yalnız mod/profil/port içeren `config.json`, `audit_meta` sayaçları, lisans durumu (geçerli mi, plan, bitiş; belirteç, kurum adı ve anahtar asla), `doctor` ve SHA-256 manifesti. Ham PII, API anahtarı ve defter satırı yoktur.
+- **`doctor --json`:** sürüm, 0 harici bağımlılık, SQLite WAL, FPE kendi kendine sınama ve lisans durumu eklendi.
+- Ticari akış: `docs/CUSTOMER_DEPLOYMENT_AND_PRICING.md`.
+
+### v3.6.1
 
 - `aegis.lock/1` düzeltmeleri: `graph.mcp_tools` artık sözleşmedeki gibi `{"<server>/<tool>": sha256}` sözlüğüdür (liste `TAMPERED`); kilit UTF-8 BOM ile de okunur. `aegis.lock/1` mührü anahtarsız bir SHA-256 bütünlük mührüdür: değişimi tespit eder, kaynağın kriptografik imzası değildir. Tek sürüm kaynağı `3.6.1`.
 
