@@ -82,7 +82,7 @@ def cmd_audit_report(args: argparse.Namespace) -> int:
     if not db.is_file():
         print(f"no audit database at {db}; run `serve --mode audit-only` first", file=sys.stderr)
         return EXIT_ERROR
-    lock = aegis_seal.verify_lock(args.aegis_lock)
+    lock = aegis_seal.inspect_lock(args.aegis_lock)
     out, seal = shadow_report.build(db, args.out, days=args.days, supply_chain=lock)
     print(json.dumps({"report": str(out), "days": args.days, "profile": profile.name, "supply_chain": lock["status"], "seal_sha256": seal, "file_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}, ensure_ascii=False))
     return EXIT_OK

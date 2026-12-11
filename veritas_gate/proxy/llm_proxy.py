@@ -411,7 +411,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._error(404, "audit_disabled", "start the proxy with --mode audit-only to collect the audit ledger")
                     return
                 config.audit_sink.flush()
-                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7), supply_chain=aegis_seal.verify_lock(config.aegis_lock))
+                page, _seal = shadow_report.render(shadow_report.window_summary(config.audit_sink.path, days=7), supply_chain=aegis_seal.inspect_lock(config.aegis_lock))
                 self._reply(200, page.encode("utf-8"), "text/html; charset=utf-8", {"Content-Disposition": 'attachment; filename="shadow_ai_risk_report.html"'})
             elif path == "/api/export-siem":
                 fmt = (parse_qs(urlsplit(self.path).query).get("format") or ["ocsf"])[0]

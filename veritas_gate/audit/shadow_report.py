@@ -79,6 +79,11 @@ def seal_of(summary: dict) -> str:
     return hashlib.sha256(json.dumps(summary, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
+def aegis_block(lock: dict) -> dict:
+    """The part of an aegis_seal result that the report seal covers: status, locked_files, verdict, seal_short."""
+    return {"status": lock["status"], "locked_files": lock["locked_files"], "verdict": lock.get("verdict", ""), "seal_short": lock["seal_short"]}
+
+
 def _entity_rows(summary: dict) -> str:
     if not summary["by_entity"]:
         return '<tr><td colspan="4">Bu pencerede tespit edilen veri çıkışı yok.</td></tr>'
@@ -108,7 +113,8 @@ def _supply_chain_block(lock: dict | None) -> str:
     if status == "TAMPERED":
         text = "<b>ALARM: kilit mührü doğrulanamadı.</b> Bağımlılık kilidi değiştirilmiş veya bozuk; dağıtımı durdurun ve kilidi yeniden üretin."
     elif status == "VERIFIED":
-        text = f'Doğrulandı · {lock["locked_files"]} kilitli dosya · {lock["capability_count"]} yetenek · mühür {_esc(lock["seal_short"])}'
+        verdict = f' · karar {_esc(lock["verdict"])}' if lock.get("verdict") else ""
+        text = f'Doğrulandı · {lock["locked_files"]} kilitli dosya · {lock["capability_count"]} yetenek{verdict} · mühür {_esc(lock["seal_short"])}'
     else:
         text = "Kilit dosyası tanımlı değil (isteğe bağlı)."
     cls = "lock-row tampered" if status == "TAMPERED" else "lock-row"
@@ -125,9 +131,11 @@ def _telemetry_line(summary: dict) -> str:
 
 
 def render(summary: dict, generated_at: datetime | None = None, supply_chain: dict | None = None) -> tuple[str, str]:
-    """(HTML, seal). `generated_at` only labels the page; the seal covers the summary. `supply_chain` (aegis_seal.verify_lock result) adds one status row and is not part of the seal."""
+    """(HTML, seal). `generated_at` only labels the page; the seal covers the summary and, when `supply_chain` (an aegis_seal result) is given,
+    the AEGIS status, locked file count, verdict and short seal too, so editing the Supply-Chain row by hand no longer matches the seal."""
     stamp = (generated_at or datetime.now(UTC)).strftime("%d.%m.%Y %H:%M UTC")
-    totals, seal = summary["totals"], seal_of(summary)
+    totals = summary["totals"]
+    seal = seal_of(summary if supply_chain is None else {**summary, "aegis": aegis_block(supply_chain)})
     top = ", ".join(f'{_esc(row["app"])} ({row["score"]})' for row in summary["apps"][:3]) or "kayıt yok"
     categories = "".join(f'<tr><td>{_esc(item["name"])}</td><td class="num">{item["count"]}</td></tr>' for item in summary["categories"])
     page = f"""<!doctype html>
@@ -170,7 +178,7 @@ def render(summary: dict, generated_at: datetime | None = None, supply_chain: di
 {_supply_chain_block(supply_chain)}
 <h2>Bütünlük mührü</h2>
 <p class="seal">SHA-256 {_esc(seal)}</p>
-<p class="small">Mühür, bu sayfanın üretildiği özet verinin SHA-256 değeridir. Aynı pencere yeniden üretilirse aynı mühür çıkar. Oluşturma: {_esc(stamp)}. Veritabanı: yalnız tür, sayı, 8 hane parmak izi ve önem derecesi tutar.</p>
+<p class="small">Mühür, bu sayfanın üretildiği özet verinin{" ve AEGIS kilit durumunun" if supply_chain is not None else ""} SHA-256 değeridir. Aynı pencere yeniden üretilirse aynı mühür çıkar. Oluşturma: {_esc(stamp)}. Veritabanı: yalnız tür, sayı, 8 hane parmak izi ve önem derecesi tutar.</p>
 </main>
 </body>
 </html>

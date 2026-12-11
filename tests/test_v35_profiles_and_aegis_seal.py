@@ -141,8 +141,11 @@ def test_fpe_round_trip_holds_under_every_profile():
 
 # ------------------------------------------------------------------------------------------------ AEGIS seal reader
 def _write_lock(path: Path, files: dict | None = None, levels: dict | None = None, schema: str = "aegis.lock/1") -> Path:
-    body = {"schema": schema, "files": files if files is not None else {"modul_gizli_ad.py": "a" * 64, "ikinci_gizli_ad.py": "b" * 64},
-            "graph": {"capability_levels": levels if levels is not None else {"modul_gizli_ad.py": 2, "ikinci_gizli_ad.py": 0}}}
+    entry = {"size": 10, "capabilities": {}}  # the frozen aegis.lock/1 shape: the fixture now carries every required field
+    seven = {"net": "high", "fs": None, "exec": None, "env": None, "crypto": None, "proc": None, "dyn": None}
+    body = {"schema": schema, "tool_version": "1.3.0", "subject": "demo",
+            "files": files if files is not None else {"modul_gizli_ad.py": {"sha256": "a" * 64, **entry}, "ikinci_gizli_ad.py": {"sha256": "b" * 64, **entry}},
+            "graph": {"capability_levels": levels if levels is not None else seven, "finding_keys": [], "mcp_tools": [], "verdict": "ALLOW"}}
     seal = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
     path.write_text(json.dumps({**body, "seal": seal}, indent=2), encoding="utf-8")
     return path
@@ -216,7 +219,7 @@ def test_the_a4_report_and_status_endpoint_show_the_lock_state_without_names_or_
     assert "Doğrulandı" in pages["VERIFIED"]
     out, seal_without = shadow_report.build(audit_sink.path, tmp_path / "a.html", now=LATER)
     _out, seal_with = shadow_report.build(audit_sink.path, tmp_path / "b.html", now=LATER, supply_chain=aegis_seal.verify_lock(bad))
-    assert seal_with == seal_without  # the lock row is not part of the sealed summary
+    assert seal_with != seal_without  # v3.6 final: the AEGIS status is part of the sealed report (was: not part of the seal)
     assert out.read_text(encoding="utf-8").count("Supply-Chain Lock Status") == 0  # no lock summary given: v3.4 page unchanged
 
 

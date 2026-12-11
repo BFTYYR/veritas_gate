@@ -61,7 +61,7 @@ if ($PSCmdlet.ShouldProcess($shortcut, "Create startup shortcut for $Launcher"))
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($shortcut)
     $link.TargetPath = $PythonW
-    $link.Arguments = '"' + $Launcher + '"'
+    $link.Arguments = '"' + $Launcher + '" --proxy'   # logon starts the headless proxy, not the Tk control panel
     $link.WorkingDirectory = Split-Path -Parent $Launcher
     $link.Description = "VERITAS-GATE local privacy gateway (127.0.0.1)"
     $link.Save()

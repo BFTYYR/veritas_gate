@@ -257,5 +257,5 @@ class VeritasLauncherController:
             raise LauncherError("days must be a whole number from 1 to 90")
         target_dir = Path(out_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
-        out, _seal = shadow_report.build(db, target_dir / REPORT_NAME, days=days, supply_chain=aegis_seal.verify_lock(None))
+        out, _seal = shadow_report.build(db, target_dir / REPORT_NAME, days=days, supply_chain=aegis_seal.inspect_lock(None))
         return out
