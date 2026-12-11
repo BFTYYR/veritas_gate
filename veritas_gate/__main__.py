@@ -23,6 +23,7 @@ from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
 from veritas_gate.installer import windows_installer
+from veritas_gate.licensing import offline_license
 from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
 from veritas_gate.pack import context_packer
 from veritas_gate.policy.profiles import EXIT_BAD_PROFILE, PROFILE_NAMES, ProfileError, get_profile
@@ -30,6 +31,7 @@ from veritas_gate.policy.rules import PolicyError, PolicyRules
 from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
 
 EXIT_OK, EXIT_ERROR, EXIT_TAMPER = 0, 1, 2
+EXIT_LICENSE = 2
 MODE_ALIASES = {"audit-only": "AUDIT_ONLY", "enforce": "BLOCK_ON_LEAK"}
 PASSWORD_ENV = "VERITAS_VAULT_PASSWORD"
 
@@ -44,6 +46,45 @@ def _read_input(args: argparse.Namespace) -> str:
     if args.file:
         return Path(args.file).read_text(encoding="utf-8")
     return sys.stdin.read()
+
+
+def _license_gate(args: argparse.Namespace, needed: set[str]) -> int | None:
+    """None unless --require-license was given. Then the license must verify offline and its tier must cover `needed`; otherwise exit 2."""
+    path = getattr(args, "require_license", None)
+    if not path:
+        return None
+    try:
+        keys = offline_license.load_public_keys(getattr(args, "pub_key", None))
+    except (OSError, ValueError):
+        print("license refused: the public key could not be read", file=sys.stderr)
+        return EXIT_LICENSE
+    result = offline_license.verify_token(offline_license.read_token(path), keys)
+    message = offline_license.check_features(result, needed)
+    if message:
+        print(message, file=sys.stderr)
+        return EXIT_LICENSE
+    return None
+
+
+def cmd_license(args: argparse.Namespace) -> int:
+    try:
+        keys = offline_license.load_public_keys(args.pub_key)
+    except (OSError, ValueError):
+        print("license refused: the public key could not be read", file=sys.stderr)
+        return EXIT_ERROR
+    if args.action == "verify":
+        if not args.token:
+            print("license verify needs a token or a file", file=sys.stderr)
+            return EXIT_ERROR
+        result = offline_license.verify_token(offline_license.read_token(args.token), keys)
+    else:
+        path = Path(args.license) if args.license else offline_license.default_license_path()
+        if not path.is_file():
+            print(json.dumps({"valid": False, "code": "NO_LICENSE", "tier": None, "exp": None, "seats": None, "features": []}))
+            return EXIT_OK
+        result = offline_license.verify_token(offline_license.read_token(str(path)), keys)
+    print(json.dumps(offline_license.status_summary(result), ensure_ascii=False))
+    return EXIT_OK if result["valid"] or args.action == "status" else EXIT_LICENSE
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -63,6 +104,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     mode = MODE_ALIASES.get(chosen, chosen)
     wanted = args.redaction_mode or (None if args.token_mode != "token" else profile.redaction)
     token_mode = {"mask": "token", "fpe": "fpe"}[wanted] if wanted else args.token_mode
+    needs = {"audit-only" if mode == "AUDIT_ONLY" else "enforce"} | ({"fpe"} if token_mode == "fpe" else set()) | ({"profiles"} if profile.name != "default" else set())
+    denied = _license_gate(args, needs | ({"aegis-seal"} if args.aegis_lock else set()))
+    if denied is not None:
+        return denied
     sink = AuditSink(args.audit_db, rules, enterprise_kinds=True, kinds=profile.kinds) if mode == "AUDIT_ONLY" else None
     config = ProxyConfig(host=args.host, port=args.port, mode=mode, token=credential, token_mode=token_mode,
                          ledger_path=Path(args.ledger) if args.ledger else None, fail_closed=not args.fail_open, policy=rules, audit_sink=sink,
@@ -79,6 +124,9 @@ def cmd_audit_report(args: argparse.Namespace) -> int:
     except ProfileError as exc:
         print(f"profile error: {exc}", file=sys.stderr)
         return EXIT_BAD_PROFILE
+    denied = _license_gate(args, {"a4-report"} | ({"profiles"} if profile.name != "default" else set()) | ({"aegis-seal"} if args.aegis_lock else set()))
+    if denied is not None:
+        return denied
     db = Path(args.db) if args.db else default_audit_path()
     if not db.is_file():
         print(f"no audit database at {db}; run `serve --mode audit-only` first", file=sys.stderr)
@@ -175,6 +223,9 @@ def cmd_setup_env(args: argparse.Namespace) -> int:
 
 
 def cmd_pack(args: argparse.Namespace) -> int:
+    denied = _license_gate(args, {"pack"} | ({"fpe"} if args.redaction_mode == "fpe" else set()))
+    if denied is not None:
+        return denied
     try:
         code, outcome = context_packer.run(args.target, args.out, args.map_out, args.max_tokens, args.redaction_mode, args.strict)
     except (context_packer.PackError, OSError) as exc:
@@ -365,6 +416,9 @@ def cmd_vault_purge(args: argparse.Namespace) -> int:
 
 
 def cmd_export_siem(args: argparse.Namespace) -> int:
+    denied = _license_gate(args, {"export-siem"})
+    if denied is not None:
+        return denied
     if args.db or args.format == "jsonl":
         try:
             if not args.db:
@@ -429,6 +483,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--token-mode", default="token", choices=["token", "fpe"])
     serve_p.add_argument("--policy", default=None, help="veritas_policy.json (default: ./veritas_policy.json if present)")
     serve_p.add_argument("--fail-open", action="store_true", help="forward even when screening or the ledger fails (default: fail closed, HTTP 503)")
+    serve_p.add_argument("--require-license", default=None, help="VG1. license (token or file) that must cover this command's features; exit 2 otherwise")
+    serve_p.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
     serve_p.set_defaults(run=cmd_serve)
 
     san = sub.add_parser("sanitize", help="tokenize text from --text, --file or stdin")
@@ -461,6 +517,13 @@ def build_parser() -> argparse.ArgumentParser:
     env.add_argument("--json", action="store_true")
     env.set_defaults(run=cmd_setup_env)
 
+    lc = sub.add_parser("license", help="offline VG1. license: verify a token or file, or show the installed license status")
+    lc.add_argument("action", choices=["verify", "status"])
+    lc.add_argument("token", nargs="?", default=None, help="token or file (verify)")
+    lc.add_argument("--pub-key", default=None, help="vendor public key PEM")
+    lc.add_argument("--license", default=None, help="license file for status (default ~/.veritas_gate/license.vg1)")
+    lc.set_defaults(run=cmd_license)
+
     pk = sub.add_parser("pack", help="masked, token-budgeted Markdown context pack of a folder (+ optional offline AST evidence map)")
     pk.add_argument("target", help="folder (or one file) to pack")
     pk.add_argument("--out", required=True, help="Markdown file to write")
@@ -468,6 +531,8 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--max-tokens", type=int, default=context_packer.DEFAULT_TOKENS, help="approximate token budget of the whole pack")
     pk.add_argument("--redaction-mode", default="mask", choices=list(context_packer.REDACTION_MODES))
     pk.add_argument("--strict", action="store_true", help="exit 2 and write nothing if any sensitive value would remain or a forbidden path is targeted")
+    pk.add_argument("--require-license", default=None, help="VG1. license (token or file) that must cover this command's features; exit 2 otherwise")
+    pk.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
     pk.set_defaults(run=cmd_pack)
 
     inst = sub.add_parser("install", help="per-user, zero-admin install of the audit pilot (dry run unless --apply)")
@@ -498,6 +563,8 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--days", type=int, default=7)
     rep.add_argument("--profile", default="default", help=f"sector policy profile: {', '.join(PROFILE_NAMES)} (an unknown name exits with code {EXIT_BAD_PROFILE})")
     rep.add_argument("--aegis-lock", default=None, help="aegis.lock.json to verify read-only (adds the Supply-Chain Lock Status row)")
+    rep.add_argument("--require-license", default=None, help="VG1. license (token or file) that must cover this command's features; exit 2 otherwise")
+    rep.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
     rep.set_defaults(run=cmd_audit_report)
 
     ver = sub.add_parser("verify-chain", help="verify the audit ledger hash chain (exit 2 on tampering)")
@@ -542,6 +609,8 @@ def build_parser() -> argparse.ArgumentParser:
     siem.add_argument("--format", default="ocsf", choices=["ocsf", "cef", "jsonl"], help="ocsf/cef: hash-chained ledger; with --db: cef or jsonl (ECS) from the audit-only database")
     siem.add_argument("--db", default=None, help="audit_ledger.db from `serve --mode audit-only` (counts and fingerprints only)")
     siem.add_argument("--profile", default="default", help="profile label written into each event (with --db)")
+    siem.add_argument("--require-license", default=None, help="VG1. license (token or file) that must cover this command's features; exit 2 otherwise")
+    siem.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
     siem.add_argument("--out", default=None)
     siem.set_defaults(run=cmd_export_siem)
 
