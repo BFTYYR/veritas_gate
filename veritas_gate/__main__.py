@@ -24,6 +24,7 @@ from veritas_gate.bench import latency_bench
 from veritas_gate.engine.tokenizer import SessionVault, detokenize_text, tokenize_text
 from veritas_gate.installer import windows_installer
 from veritas_gate.mcp_guard.stdio_proxy import McpGuard, run_wrap
+from veritas_gate.pack import context_packer
 from veritas_gate.policy.profiles import EXIT_BAD_PROFILE, PROFILE_NAMES, ProfileError, get_profile
 from veritas_gate.policy.rules import PolicyError, PolicyRules
 from veritas_gate.proxy.llm_proxy import ProxyConfig, serve
@@ -170,6 +171,19 @@ def cmd_setup_env(args: argparse.Namespace) -> int:
         print(json.dumps({**result, "action": action if not dry_run else "apply", "dry_run": dry_run}, ensure_ascii=False, indent=2))
     else:
         print(setup_env.render_text(result, dry_run=dry_run))
+    return EXIT_OK
+
+
+def cmd_pack(args: argparse.Namespace) -> int:
+    try:
+        code, outcome = context_packer.run(args.target, args.out, args.map_out, args.max_tokens, args.redaction_mode, args.strict)
+    except (context_packer.PackError, OSError) as exc:
+        print(f"pack error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if code != EXIT_OK:
+        print(outcome, file=sys.stderr)
+        return code
+    print(json.dumps({"out": args.out, "map_out": args.map_out, **outcome}, ensure_ascii=False))
     return EXIT_OK
 
 
@@ -437,6 +451,15 @@ def build_parser() -> argparse.ArgumentParser:
     env.add_argument("--backup-path", default=None, help="backup JSON (default ~/.veritas_gate/env_backup.json)")
     env.add_argument("--json", action="store_true")
     env.set_defaults(run=cmd_setup_env)
+
+    pk = sub.add_parser("pack", help="masked, token-budgeted Markdown context pack of a folder (+ optional offline AST evidence map)")
+    pk.add_argument("target", help="folder (or one file) to pack")
+    pk.add_argument("--out", required=True, help="Markdown file to write")
+    pk.add_argument("--map-out", default=None, help="also write the offline AST import/call evidence map (HTML)")
+    pk.add_argument("--max-tokens", type=int, default=context_packer.DEFAULT_TOKENS, help="approximate token budget of the whole pack")
+    pk.add_argument("--redaction-mode", default="mask", choices=list(context_packer.REDACTION_MODES))
+    pk.add_argument("--strict", action="store_true", help="exit 2 and write nothing if any sensitive value would remain or a forbidden path is targeted")
+    pk.set_defaults(run=cmd_pack)
 
     inst = sub.add_parser("install", help="per-user, zero-admin install of the audit pilot (dry run unless --apply)")
     inst_go = inst.add_mutually_exclusive_group()
