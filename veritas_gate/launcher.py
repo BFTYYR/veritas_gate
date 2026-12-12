@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -254,8 +255,8 @@ class VeritasLauncherController:
         opener(target)
         return target
 
-    def generate_report(self, out_dir: Path, days: int = 7) -> Path:
-        """One call: the sealed A4 shadow-AI risk report built from the counts in audit_ledger.db (no raw value exists there)."""
+    def generate_report(self, out_dir: Path, days: int = 7, now: datetime | None = None) -> Path:
+        """One call: the sealed A4 shadow-AI risk report built from the counts in audit_ledger.db (no raw value exists there). `now` pins the report window (tests); default is the wall clock."""
         db = self.data_dir / "audit_ledger.db"
         if not db.is_file():
             raise LauncherError("no audit data yet: start the proxy in audit-only mode and use your AI tools first")
@@ -263,7 +264,7 @@ class VeritasLauncherController:
             raise LauncherError("days must be a whole number from 1 to 90")
         target_dir = Path(out_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
-        out, _seal = shadow_report.build(db, target_dir / REPORT_NAME, days=days, supply_chain=aegis_seal.inspect_lock(None))
+        out, _seal = shadow_report.build(db, target_dir / REPORT_NAME, days=days, now=now, supply_chain=aegis_seal.inspect_lock(None))
         return out
 
 

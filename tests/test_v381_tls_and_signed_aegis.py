@@ -320,3 +320,25 @@ def test_fleet_accepts_and_counts_the_signed_status(tmp_path):
     store = FleetStore(tmp_path / "f.db")
     store.ingest(schema.validate_batch({"events": events}))
     assert store.summary()["aegis"] == {"verified": 2, "endpoints": 3, "pct": 66}
+
+
+# ---- v3.8.2: the signature wire format is the one `aegis sign-lock` (aegis_detonator 1.6.1) really writes; layout spelled out literally, not via message_for
+def _literal_aegis_document(d: int, seal: str, kid: str) -> dict:
+    message = b"aegis.lock.sig/1\n" + ('{"kid":"' + kid + '","lock_schema":"aegis.lock/1","schema":"aegis.lock.sig/1","seal":"' + seal + '"}').encode("ascii")
+    r, s = lic.ecdsa_sign(d, hashlib.sha256(message).digest())
+    return {"alg": "ES256", "kid": kid, "lock_schema": "aegis.lock/1", "schema": "aegis.lock.sig/1", "seal": seal, "signature": lic.b64e(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}
+
+
+def test_a_signature_in_the_real_aegis_sign_lock_layout_with_a_free_kid_label_is_verified_signed(signed):
+    seal = json.loads(signed["lock"].read_text(encoding="utf-8"))["seal"]
+    path = signed["dir"] / "real_layout.sig"
+    path.write_text(json.dumps(_literal_aegis_document(signed["d"], seal, "release-2026"), sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    result = aegis_sig.inspect_signed(signed["lock"], path, signed["pub"])
+    assert result["status"] == "VERIFIED_SIGNED" and result["kid"] == "release-2026"
+    assert set(aegis_sig.make_signature(signed["d"], seal)) == {"alg", "kid", "lock_schema", "schema", "seal", "signature"}
+    mine = aegis_sig.make_signature(signed["d"], seal, kid="release-2026")
+    assert {k: v for k, v in mine.items() if k != "signature"} == {k: v for k, v in json.loads(path.read_text(encoding="utf-8")).items() if k != "signature"}
+    for number, variant in enumerate(({"alg": "none"}, {"lock_schema": "aegis.lock/2"}, {"kid": "release 2026"}, {"kid": "x" * 65}, {"kid": "other-label"})):  # the kid is signed: a relabel breaks it
+        bad = signed["dir"] / f"real_layout_bad{number}.sig"
+        bad.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **variant}), encoding="utf-8")
+        assert aegis_sig.inspect_signed(signed["lock"], bad, signed["pub"])["status"] == "TAMPERED", variant

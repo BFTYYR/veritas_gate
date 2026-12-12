@@ -6,6 +6,7 @@ import json
 import re
 import socket
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -135,12 +136,13 @@ def test_one_call_a4_report_is_sealed_and_holds_no_raw_pii(controller, tmp_path)
     with pytest.raises(LauncherError, match="no audit data"):
         controller.generate_report(tmp_path / "out")
     _seed_audit_db(controller)
-    out = controller.generate_report(tmp_path / "out" / "nested")
+    now = datetime.now(UTC)  # one pinned instant for the report window and the expected seal: a second boundary can no longer split them
+    out = controller.generate_report(tmp_path / "out" / "nested", now=now)
     assert out.name == "veritas_shadow_risk_report.html" and out.stat().st_size > 0
     page = out.read_text(encoding="utf-8")
     assert RAW_EMAIL not in page and RAW_IBAN not in page and "ayse.yilmaz" not in page
     seals = set(re.findall(r"\b[0-9a-f]{64}\b", page))
-    sealed = {**window_summary(controller.data_dir / "audit_ledger.db", 7), "aegis": shadow_report.aegis_block(aegis_seal.inspect_lock(None))}
+    sealed = {**window_summary(controller.data_dir / "audit_ledger.db", 7, now=now), "aegis": shadow_report.aegis_block(aegis_seal.inspect_lock(None))}
     assert shadow_report.seal_of(sealed) in seals
     assert controller.generate_report(tmp_path / "out" / "again").read_text(encoding="utf-8") and len(seals) >= 1
     for bad in (0, 91, True, "7"):

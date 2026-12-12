@@ -2,8 +2,12 @@
 
 The keyless seal in the lock only detects change; anybody who edits the lock can re-seal it. A signature closes that gap:
 
-    aegis.lock.sig/1 = {"schema": "aegis.lock.sig/1", "kid": <16 hex of the public key>, "seal": <the lock's seal>, "signature": <base64url, 64 bytes r||s>}
-    signed message   = canonical JSON of {"kid", "schema", "seal"} (sorted keys, compact, ASCII), hashed with SHA-256
+    aegis.lock.sig/1 = {"alg": "ES256", "kid": <signer label [A-Za-z0-9._-]{1,64}>, "lock_schema": "aegis.lock/1", "schema": "aegis.lock.sig/1",
+                        "seal": <the lock's seal>, "signature": <base64url, 64 bytes r||s>}
+    signed message   = SHA-256 over b"aegis.lock.sig/1\n" + canonical JSON of {"kid", "lock_schema", "schema", "seal"} (sorted keys, compact, ASCII)
+
+This is byte-for-byte what AEGIS-DETONATOR's sign-lock writes (checked live against aegis_detonator 1.6.1); the kid is a free signer label there, so the
+key binding is the public key the verifier supplies, never the label.
 
 `inspect_signed` returns what `aegis_seal.inspect_lock` returns, with one more outcome:
 
@@ -27,19 +31,20 @@ from veritas_gate.licensing import offline_license as lic
 
 SIG_SCHEMA = "aegis.lock.sig/1"
 MAX_SIG_BYTES = 64 * 1024
-_KID = re.compile(r"^[0-9a-f]{16}$")
-_KEYS = {"schema", "kid", "seal", "signature"}
+_KID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_KEYS = {"alg", "kid", "lock_schema", "schema", "seal", "signature"}
+_DOMAIN = b"aegis.lock.sig/1\n"
 
 
-def message_for(kid: str, seal: str) -> bytes:
-    return lic.canonical({"kid": kid, "schema": SIG_SCHEMA, "seal": seal})
+def message_for(kid: str, seal: str, lock_schema: str = aegis_seal.LOCK_SCHEMA) -> bytes:
+    return _DOMAIN + lic.canonical({"kid": kid, "lock_schema": lock_schema, "schema": SIG_SCHEMA, "seal": seal})
 
 
-def make_signature(private_scalar: int, seal: str) -> dict:
-    """Vendor side (used by tests and release tooling that holds the key offline): the aegis.lock.sig/1 document for one lock seal."""
-    kid = lic.key_id(lic.public_from_private(private_scalar))
+def make_signature(private_scalar: int, seal: str, kid: str | None = None) -> dict:
+    """Vendor side (used by tests and release tooling that holds the key offline): the aegis.lock.sig/1 document for one lock seal. kid defaults to the key id."""
+    kid = kid or lic.key_id(lic.public_from_private(private_scalar))
     r, s = lic.ecdsa_sign(private_scalar, hashlib.sha256(message_for(kid, seal)).digest())
-    return {"schema": SIG_SCHEMA, "kid": kid, "seal": seal, "signature": lic.b64e(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}
+    return {"alg": "ES256", "kid": kid, "lock_schema": aegis_seal.LOCK_SCHEMA, "schema": SIG_SCHEMA, "seal": seal, "signature": lic.b64e(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}
 
 
 def _tampered(base: dict) -> dict:
@@ -56,14 +61,14 @@ def _signature_ok(lock: dict, sig_path: Path, key_path: Path) -> str | None:
         raw = lic.b64d(document["signature"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
-    if not isinstance(document, dict) or set(document) != _KEYS or document["schema"] != SIG_SCHEMA or len(raw) != 64:
+    if not isinstance(document, dict) or set(document) != _KEYS or document["schema"] != SIG_SCHEMA or document["alg"] != "ES256" or len(raw) != 64:
         return None
-    kid, seal = document["kid"], document["seal"]
-    if not isinstance(kid, str) or not _KID.match(kid) or kid != lic.key_id(public) or not isinstance(seal, str):
+    kid, seal, lock_schema = document["kid"], document["seal"], document["lock_schema"]
+    if not isinstance(kid, str) or not _KID.fullmatch(kid) or not isinstance(seal, str) or lock_schema != aegis_seal.LOCK_SCHEMA:
         return None
     if seal != lock["seal"]:  # a re-sealed or otherwise changed lock no longer matches the seal that was signed
         return None
-    ok = lic.ecdsa_verify(public, hashlib.sha256(message_for(kid, seal)).digest(), int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+    ok = lic.ecdsa_verify(public, hashlib.sha256(message_for(kid, seal, lock_schema)).digest(), int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
     return kid if ok else None
 
 

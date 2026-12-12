@@ -1,2 +1,2 @@
 """VERITAS-GATE: local zero-leak privacy proxy, clipboard airlock and tamper-evident audit ledger."""
-__version__ = "3.8.1"
+__version__ = "3.8.2"

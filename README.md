@@ -192,7 +192,12 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.8.1
+## v3.8.2
+
+- **Rapor saati deterministik:** `VeritasLauncherController.generate_report(out_dir, days, now=None)` raporun pencere anını dışarıdan sabitleyebilir (varsayılan: duvar saati). Mühür, `since`/`until` saniye alanlarını da kapsadığından önceki test raporu üretip özeti bir saniye sonra yeniden hesaplayınca saniye sınırında ara sıra düşüyordu; test artık tek bir `now` ile hem raporu hem beklenen mührü üretir (mühür doğrulaması aynen duruyor).
+- **`aegis.lock.sig/1` gerçek AEGIS biçimine hizalandı:** canlı `aegis sign-lock` (aegis_detonator 1.6.1) çıktısı v3.8.1 doğrulayıcısı tarafından reddediliyordu. Gerçek belge `{alg: ES256, kid, lock_schema, schema, seal, signature}`; imzalanan ileti `b"aegis.lock.sig/1\n"` + `{kid, lock_schema, schema, seal}` kanonik JSON'unun SHA-256'sıdır; `kid` serbest etikettir (`[A-Za-z0-9._-]{1,64}`), anahtar bağı doğrulayıcıya verilen public.pem'dir. Durum anlamları değişmedi.
+
+### v3.8.1
 
 - **Kolektörde yerel TLS:** `collector-serve ... --tls-cert <pem> --tls-key <pem>` HTTPS sunar (`PROTOCOL_TLS_SERVER`, en az TLS 1.2; el sıkışma işleyici iş parçacığında yapılır). Eksik, bozuk veya birbirine uymayan sertifika/anahtar: çıkış 2, izsüz tek satır, veritabanına dokunulmaz. İstemci tarafı: `serve --collector-url https://... --collector-ca <ca.pem>` yalnız o CA'ya güvenir (uymayan veya kendinden imzalı sertifika temiz biçimde reddedilir; proxy yavaşlamaz, `collector_dropped` artar). Düz HTTP geriye dönük uyumlu kalır; `--collector-ca` yalnız `https://` ile kabul edilir.
 - **Ayrık P-256 `aegis.lock.sig/1`:** `audit-report` ve `serve` için `--aegis-sig <dosya> --aegis-pub-key <public.pem>`. İmza, `{kid, schema, seal}` kanonik JSON'unun SHA-256'sı üzerinde 64 bayt `r||s` (base64url); doğrulama mevcut saf-stdlib P-256 ile yapılır. Durumlar: `VERIFIED_SIGNED` (geçerli kilit + geçerli imza), `VERIFIED` (imza/anahtar verilmedi; v3.8.0 davranışı), `TAMPERED` (bozuk kilit; anahtar var imza yok; sahte, çevrilmiş, başka anahtarla atılmış veya yeniden mühürlenmiş kilide ait imza). İmzalı durum ve imzalayan `kid` A4 raporunun bütünlük mührüne girer. Filo raporunda `VERIFIED_SIGNED` uç noktalar doğrulanmış sayılır.
