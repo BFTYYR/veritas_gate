@@ -2,6 +2,12 @@
   "schema": "aegis.allow/1",
   "suppressions": [
     {
+      "path": "pyproject.toml",
+      "rule_id": "AEGIS-DEP-UNPINNED",
+      "file_sha256": "6110e3ad356f3acf9268ed6640d00b71e2f4fa0eed2b20f43e34ab1e4115acea",
+      "reason": "Build/dev only: runtime dependencies are empty (dependencies = []); the >= bounds are for setuptools (build backend) and the optional dev extra (pytest, ruff, playwright, opencv). Nothing here is installed on a customer machine."
+    },
+    {
       "path": "tests/test_file_airlock.py",
       "rule_id": "AEGIS-PY-DECODE-EXEC",
       "file_sha256": "64520d99f209d0768cf2a471e72e2f1899f030bd7bbb648478f7adc36e24ff72",

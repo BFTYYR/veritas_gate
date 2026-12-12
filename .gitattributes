@@ -1,4 +1,5 @@
 # files whose SHA-256 is pinned in .aegis-allow.json must keep LF line endings on every checkout
+pyproject.toml text eol=lf
 tests/test_file_airlock.py text eol=lf
 tests/test_v31_vault_crypto_and_office_deep.py text eol=lf
 tests/test_v380_fleet_collector.py text eol=lf
