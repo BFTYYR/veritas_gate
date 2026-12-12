@@ -192,7 +192,13 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.8.2
+## v3.8.3
+
+- **Satış sayfası dokunma hedefleri:** `site/styles.css` logo ve gezinme bağlantılarına en az 44x44 px dokunma alanı verir (390/768/1440 px'te taşma yok). Canlı Chromium denetimi: 84 → 100, 44 px altı hedef 4 → 0.
+- **Kokpitte `fromCharCode.apply` yok:** `web/app.js` dosya baytlarını düz `for` döngüsüyle base64'e çevirir (AEGIS HIGH bulgusu kapandı).
+- **Kendi kapımızdan geçiyoruz:** `.aegis-allow.json` (`aegis.allow/1`) yalnız doğrulanmış, tasarım gereği 7 kritik bulguyu dosya SHA-256'sına bağlı ve gerekçeli olarak susturur; dosya bir bayt değişirse bastırma reddedilir. Tarama: `aegis scan . --allowlist .aegis-allow.json` → ALLOW.
+
+### v3.8.2
 
 - **Rapor saati deterministik:** `VeritasLauncherController.generate_report(out_dir, days, now=None)` raporun pencere anını dışarıdan sabitleyebilir (varsayılan: duvar saati). Mühür, `since`/`until` saniye alanlarını da kapsadığından önceki test raporu üretip özeti bir saniye sonra yeniden hesaplayınca saniye sınırında ara sıra düşüyordu; test artık tek bir `now` ile hem raporu hem beklenen mührü üretir (mühür doğrulaması aynen duruyor).
 - **`aegis.lock.sig/1` gerçek AEGIS biçimine hizalandı:** canlı `aegis sign-lock` (aegis_detonator 1.6.1) çıktısı v3.8.1 doğrulayıcısı tarafından reddediliyordu. Gerçek belge `{alg: ES256, kid, lock_schema, schema, seal, signature}`; imzalanan ileti `b"aegis.lock.sig/1\n"` + `{kid, lock_schema, schema, seal}` kanonik JSON'unun SHA-256'sıdır; `kid` serbest etikettir (`[A-Za-z0-9._-]{1,64}`), anahtar bağı doğrulayıcıya verilen public.pem'dir. Durum anlamları değişmedi.

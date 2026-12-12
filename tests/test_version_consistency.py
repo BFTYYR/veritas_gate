@@ -11,7 +11,7 @@ from pathlib import Path
 from veritas_gate import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = "3.8.2"
+EXPECTED = "3.8.3"
 
 
 def test_package_pyproject_cli_and_readme_agree_on_one_version():
