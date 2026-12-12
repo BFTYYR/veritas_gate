@@ -1,0 +1,47 @@
+{
+  "schema": "aegis.allow/1",
+  "suppressions": [
+    {
+      "path": "tests/test_file_airlock.py",
+      "rule_id": "AEGIS-PY-DECODE-EXEC",
+      "file_sha256": "adef24af9fa5041b3a0520101808c691c27b5413af1f1339be54007cda5dbba6",
+      "reason": "Test fixture: b64decode only decodes the airlock API's response payload for assertions; the subprocess.run in the same file launches the repo's own CLI with fixed argv (no shell), never the decoded bytes."
+    },
+    {
+      "path": "tests/test_v31_vault_crypto_and_office_deep.py",
+      "rule_id": "AEGIS-PY-DECODE-EXEC",
+      "file_sha256": "2b4e53a9aceb74b762ee35d893ed326e264a857493cf6bdd4380bf453e1e9a0c",
+      "reason": "Test fixture: b64decode only decodes ciphertext fields of the vault self-test; the subprocess.run launches the repo's own CLI with fixed argv (no shell), never the decoded bytes."
+    },
+    {
+      "path": "tests/test_v380_fleet_collector.py",
+      "rule_id": "AEGIS-CROSSFILE-EXFIL-CHAIN",
+      "file_sha256": "af21187b7edfbedfc694ddc58a4f3a85b57b92361b352944dd7494fb345474ce",
+      "reason": "Test fixture: talks to a loopback collector started by the test itself (127.0.0.1); the env var read in __main__ is the collector bearer token, and the test only sends synthetic counts."
+    },
+    {
+      "path": "tests/test_v381_tls_and_signed_aegis.py",
+      "rule_id": "AEGIS-CROSSFILE-EXFIL-CHAIN",
+      "file_sha256": "52206efe8d4ce6f6ce6ae82d77b1492b5e5d5a7d9f929c828d3984a0ad0388a0",
+      "reason": "Test fixture: HTTPS client against a loopback collector with an ephemeral self-signed certificate created by the test; no real host, synthetic counts only."
+    },
+    {
+      "path": "veritas_gate/collector/client.py",
+      "rule_id": "AEGIS-CROSSFILE-EXFIL-CHAIN",
+      "file_sha256": "40a2a91497e08792f3d9b86462293467005b5d5887e37cef0d7a04a4b5dc9b51",
+      "reason": "By design: the opt-in fleet client POSTs counts-only batches (no raw values) to the operator's own collector URL with a bearer token the operator sets via env var; HMAC-signed body, TLS verified, off unless --collector-url is given."
+    },
+    {
+      "path": "veritas_gate/launcher.py",
+      "rule_id": "AEGIS-CROSSFILE-EXFIL-CHAIN",
+      "file_sha256": "1f7d48740f15f790957cac764c42cfebf2a91d286b510e1d45f4de796b8a218f",
+      "reason": "By design: urlopen is the local health probe of the proxy the launcher itself started (127.0.0.1); the env var read in __main__ (vault password / token) never reaches that request."
+    },
+    {
+      "path": "veritas_gate/proxy/llm_proxy.py",
+      "rule_id": "AEGIS-CROSSFILE-EXFIL-CHAIN",
+      "file_sha256": "851038fd1f730cf1737355a12f2dbdd564eaa4e97435daaaa20b2bdfb2888323",
+      "reason": "By design: the proxy connects to the configured LLM upstream over verified TLS to a pinned, SSRF-checked IP; request bodies are redacted first, and the token env var is only the local proxy's own auth."
+    }
+  ]
+}

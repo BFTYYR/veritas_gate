@@ -1,0 +1,8 @@
+# files whose SHA-256 is pinned in .aegis-allow.json must keep LF line endings on every checkout
+tests/test_file_airlock.py text eol=lf
+tests/test_v31_vault_crypto_and_office_deep.py text eol=lf
+tests/test_v380_fleet_collector.py text eol=lf
+tests/test_v381_tls_and_signed_aegis.py text eol=lf
+veritas_gate/collector/client.py text eol=lf
+veritas_gate/launcher.py text eol=lf
+veritas_gate/proxy/llm_proxy.py text eol=lf
