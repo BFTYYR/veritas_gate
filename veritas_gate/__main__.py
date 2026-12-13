@@ -13,7 +13,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from veritas_gate import __version__, launcher, setup_env, snippets
+from veritas_gate import __version__, launcher, mcp_server, pilot_kit, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
@@ -559,6 +559,23 @@ def cmd_mcp_wrap(args: argparse.Namespace) -> int:
     return run_wrap(command, guard, allowed_binaries=tuple(extra))
 
 
+def cmd_mcp_serve(args: argparse.Namespace) -> int:
+    return mcp_server.run(args.db, args.root)
+
+
+def cmd_pilot_kit(args: argparse.Namespace) -> int:
+    try:
+        result = pilot_kit.build(args.company, args.out_dir)
+    except pilot_kit.PilotKitError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+    else:
+        print(f"pilot pack for {result['company']!r} written: {', '.join(result['paths'])}\nseal {result['seal']}")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="veritas_gate", description="VERITAS-GATE: local zero-leak LLM privacy proxy")
     parser.add_argument("--version", action="version", version=__version__)
@@ -772,6 +789,17 @@ def build_parser() -> argparse.ArgumentParser:
     wrap.add_argument("--allow-binary", action="append", default=[], help="allow one more launcher name (default: npx uvx python python3 node docker deno)")
     wrap.add_argument("command", nargs=argparse.REMAINDER)
     wrap.set_defaults(run=cmd_mcp_wrap)
+
+    serve_mcp = sub.add_parser("mcp-serve", help="read-only MCP server on stdio (JSON-RPC 2.0, MCP 2026-07-28 and 2025-11-25; no port is opened)")
+    serve_mcp.add_argument("--db", default=None, help="fleet.db for the veritas_chain_status tool (opened read-only)")
+    serve_mcp.add_argument("--root", default=None, help="folder that veritas_verify_aegis_sig may read from (default: the current folder)")
+    serve_mcp.set_defaults(run=cmd_mcp_serve)
+
+    pilot = sub.add_parser("pilot-kit", help="sealed 7-day passive Shadow-AI pilot pack (A4 overview, IT quickstart, manifest) for one company")
+    pilot.add_argument("--company", required=True, help="company name (HTML-escaped wherever it is written)")
+    pilot.add_argument("--out-dir", required=True, help="folder for the three files (no '..', no secrets or repository folder)")
+    pilot.add_argument("--json", action="store_true")
+    pilot.set_defaults(run=cmd_pilot_kit)
     return parser
 
 
