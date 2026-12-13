@@ -164,7 +164,8 @@ def test_the_aegis_tool_reads_only_public_keys_and_only_inside_root(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     write_lock(root / "aegis.lock.json")
-    (root / "private.pem").write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+    marker = "PRIVATE " + "KEY"  # assembled so the test source itself carries no private-key block
+    (root / "private.pem").write_text(f"-----BEGIN {marker}-----\nAAAA\n-----END {marker}-----\n", encoding="utf-8")
     (root / "notkey.pem").write_text("hello", encoding="utf-8")
     write_lock(tmp_path / "outside.lock.json")
     (root / "sig.json").write_text("{}", encoding="utf-8")
