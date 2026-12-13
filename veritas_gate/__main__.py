@@ -17,7 +17,7 @@ from veritas_gate import __version__, launcher, setup_env, snippets
 from veritas_gate.airlock import file_airlock, vault_crypto
 from veritas_gate.airlock.clipboard_guard import ClipboardGuard, WindowsClipboard
 from veritas_gate.airlock.clipboard_watchdog import ALERT_ONLY, AUDIT_ONLY, AUTO_MASK, ClipboardWatchdog, WindowsClipboardPort
-from veritas_gate.audit import aegis_sig, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
+from veritas_gate.audit import aegis_sig, chain, compliance_report, shadow_report, siem_export, siem_exporter, support_bundle
 from veritas_gate.audit.audit_mode import AuditSink, clean_label, default_audit_path
 from veritas_gate.audit.ledger import MODES, Ledger
 from veritas_gate.bench import latency_bench
@@ -302,7 +302,25 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _verify_fleet_chain(args: argparse.Namespace) -> int:
+    """verify-chain --db <fleet.db>: CHAIN_VALID (exit 0), CHAIN_TAMPERED (exit 2, with the exact seq) or CHAIN_UNINITIALIZED (exit 1, pre-v3.9 database)."""
+    try:
+        result = chain.verify(args.db, args.anchor)
+    except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+        print(f"verify-chain: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    document = result.as_dict()
+    if args.json:
+        print(json.dumps(document, ensure_ascii=False, sort_keys=True))
+    else:
+        where = f" at seq {result.first_bad_seq} (row id {result.first_bad_id})" if result.status == chain.TAMPERED and result.first_bad_seq is not None else ""
+        print(f"{result.status} · {result.count} entries · tip {result.tip_hash[:16]}{where}{(' · ' + result.reason) if result.reason else ''}")
+    return {chain.VALID: EXIT_OK, chain.TAMPERED: EXIT_TAMPER}.get(result.status, EXIT_ERROR)
+
+
 def cmd_verify_chain(args: argparse.Namespace) -> int:
+    if args.db:
+        return _verify_fleet_chain(args)
     result = _ledger(args).verify_chain(args.anchor)
     print(json.dumps({"status": result.status, "entries": result.entries, "head_hash": result.head_hash,
                       "first_bad_seq": result.first_bad_seq, "reason": result.reason}))
@@ -652,8 +670,10 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--pub-key", default=None, help="vendor public key PEM for --require-license (default: $VERITAS_LICENSE_PUBKEY or ~/.veritas_gate/license_pub.pem)")
     rep.set_defaults(run=cmd_audit_report)
 
-    ver = sub.add_parser("verify-chain", help="verify the audit ledger hash chain (exit 2 on tampering)")
-    ver.add_argument("--anchor", default=None, help="externally kept head hash")
+    ver = sub.add_parser("verify-chain", help="verify a hash chain (exit 2 on tampering): the audit ledger, or with --db the fleet database (CHAIN_VALID / CHAIN_TAMPERED)")
+    ver.add_argument("--anchor", default=None, help="externally kept head/tip hash")
+    ver.add_argument("--db", default=None, help="fleet.db written by collector-serve: verify its event chain read-only (default: the audit ledger)")
+    ver.add_argument("--json", action="store_true", help="machine-readable result (with --db)")
     ver.set_defaults(run=cmd_verify_chain)
 
     doc = sub.add_parser("doctor", help="self-check")

@@ -8,6 +8,7 @@ import threading
 from contextlib import closing
 from pathlib import Path
 
+from veritas_gate.audit import chain
 from veritas_gate.audit.audit_mode import SCORE_HALF_POINT, WEIGHT
 
 SCHEMA = """
@@ -38,6 +39,13 @@ class FleetStore:
         with closing(self._open()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                chain.migrate(conn)  # v3.9: adds seq/prev_hash/entry_hash to a pre-chain database and chains its rows once; a no-op afterwards
+                conn.execute("COMMIT")
+            except sqlite3.Error:
+                conn.execute("ROLLBACK")
+                raise
 
     def _open(self) -> sqlite3.Connection:
         return sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
@@ -49,7 +57,10 @@ class FleetStore:
             try:
                 accepted = 0
                 for row in rows:
-                    accepted += conn.execute(INSERT_EVENT, (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10])).rowcount
+                    inserted = conn.execute(INSERT_EVENT, (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]))
+                    accepted += inserted.rowcount
+                    if inserted.rowcount:
+                        chain.link(conn, inserted.lastrowid, tuple(row[:11]))   # duplicates are ignored and never enter the chain
                     endpoint, department, profile, stamp, aegis = row[0], row[1], row[2], row[9], row[10]
                     known = conn.execute("SELECT last_seen FROM fleet_endpoints WHERE endpoint_id = ?", (endpoint,)).fetchone()
                     if known is None:
@@ -67,7 +78,9 @@ class FleetStore:
 
     def summary(self) -> dict:
         with closing(sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, timeout=10)) as conn:
-            return summarise(conn)
+            summary = summarise(conn)
+        summary["chain"] = chain.verify(self.path).summary()   # v3.9: status + count + tip16; part of the dict, so part of every seal
+        return summary
 
 
 def _rank(table: dict[str, dict]) -> list[dict]:

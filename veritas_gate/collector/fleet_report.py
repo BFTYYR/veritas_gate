@@ -35,6 +35,18 @@ def _entity_rows(summary: dict) -> str:
     ) or '<tr><td colspan="4">kayıt yok</td></tr>'
 
 
+def _chain_section(summary: dict) -> str:
+    """Hash-chain status of the fleet ledger (absent for a summary built without a database: the section is simply left out)."""
+    status = summary.get("chain")
+    if not status:
+        return ""
+    verdict = {"CHAIN_VALID": "Zincir doğrulandı: hiçbir kayıt değiştirilmemiş, silinmemiş veya araya eklenmemiş.",
+               "CHAIN_TAMPERED": "UYARI: zincir bozuk; kayıtlardan biri değiştirilmiş, silinmiş veya araya eklenmiş.",
+               "CHAIN_UNINITIALIZED": "Zincir henüz başlatılmadı (eski sürüm veri tabanı)."}.get(status["status"], "Zincir durumu bilinmiyor.")
+    return (f'<h2>Kayıt zinciri</h2>\n<p class="lock-row">{_esc(status["status"])} · {status["count"]} kayıt · uç hash {_esc(status["tip16"])}. {_esc(verdict)} '
+            "Her olay, bir öncekinin SHA-256 değerine bağlıdır (SHA-256(önceki + olay)); bu durum mühre dahildir.</p>\n")
+
+
 def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, str]:
     stamp = (generated_at or datetime.now(UTC)).strftime("%d.%m.%Y %H:%M UTC")
     seal = seal_of(summary)
@@ -73,7 +85,7 @@ def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, st
 <table><thead><tr><th>Uygulama</th><th class="num">Adet</th><th class="num">Ağırlıklı yük</th></tr></thead><tbody>{_rows(summary["apps"], ("name", "count", "weighted"), ("count", "weighted"))}</tbody></table>
 <h2>AEGIS kilit uyumu</h2>
 <p class="lock-row">{aegis["verified"]}/{aegis["endpoints"]} uç noktada tedarik zinciri kilidi (aegis.lock/1) doğrulandı: %{aegis["pct"]}. Doğrulanmayan uç noktalar kilit sunmamış veya kilidi bozulmuştur.</p>
-<h2>Bütünlük mührü</h2>
+{_chain_section(summary)}<h2>Bütünlük mührü</h2>
 <p class="seal">SHA-256 {_esc(seal)}</p>
 <p class="small">Mühür, bu sayfanın üretildiği özet verinin SHA-256 değeridir; aynı veri tabanından aynı mühür çıkar. Oluşturma: {_esc(stamp)}. Uyum eşlemesi hukuki görüş değildir.</p>
 </main>
@@ -84,7 +96,7 @@ def render(summary: dict, generated_at: datetime | None = None) -> tuple[str, st
 
 
 def build(db_path: Path | str, out_path: Path | str, generated_at: datetime | None = None) -> tuple[Path, str, dict]:
-    summary = FleetStore(db_path).summary()
+    summary = FleetStore(db_path).summary()               # v3.9: includes the hash-chain status, hence the seal covers it
     page, seal = render(summary, generated_at)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
