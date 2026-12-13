@@ -4,7 +4,7 @@
     {
       "path": "pyproject.toml",
       "rule_id": "AEGIS-DEP-UNPINNED",
-      "file_sha256": "000899a683f57c20481e00318145af03c41d4b84006849f66b66a1667723f883",
+      "file_sha256": "eac576849f156d0a1349dbc58b0ee472568c39529f137c6066e14713fed39257",
       "reason": "Build/dev only: runtime dependencies are empty (dependencies = []); the >= bounds are for setuptools (build backend) and the optional dev extra (pytest, ruff, playwright, opencv). Nothing here is installed on a customer machine."
     },
     {
