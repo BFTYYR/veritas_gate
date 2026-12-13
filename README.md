@@ -192,7 +192,14 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.8.3
+## v3.9.0
+
+- **5 MB yükleme kanıtı:** gerçek `web/app.js` base64 yordamı Chromium'da 5 MiB'lik ikili + UTF-8 yük üzerinde Python'la bayt bayt eşleşir; 5 MB `.txt` kokpitten yüklenip maskelenir ve indirilir; ikili içerik temiz 415/422, 7 MiB üstü 413 verir.
+- **Kurcalamaya açık kayıt zinciri:** `fleet.db` olayları `seq / prev_hash / entry_hash` ile zincirlenir (`SHA-256(önceki + olay)`). `verify-chain --db fleet.db [--json]` → `CHAIN_VALID` (çıkış 0, `count`, `tip_hash`) veya `CHAIN_TAMPERED` (çıkış 2, bozulan `seq`). Durum ve ucun ilk 16 hanesi mühürlü A4 filo raporundadır. v3.8 veri tabanları ilk açılışta geriye dönük uyumlu biçimde zincire alınır; kuyruktan silme yalnız `--anchor` ile görülür.
+- **MCP sunucusu:** `mcp-serve [--db] [--root]` stdio üzerinde satır ayrımlı JSON-RPC 2.0 konuşur (port açmaz). MCP `2026-07-28` (`server/discover`, durumsuz `tools/list` ve `tools/call`, `resultType: "complete"`) ve eski `2025-11-25` (`initialize`, `notifications/initialized`). Üç salt okunur araç: `veritas_scan_text`, `veritas_verify_aegis_sig`, `veritas_chain_status`.
+- **Pilot paketi:** `pilot-kit --company "<Ad>" --out-dir <klasör> [--json]` 0-CDN, 0-script, 0-style-özniteliği, SHA-256 mühürlü 7 günlük pasif Shadow-AI pilot paketini yazar (`pilot_overview_a4.html`, `it_quickstart.md`, `pilot_manifest.json`).
+
+### v3.8.3
 
 - **Satış sayfası dokunma hedefleri:** `site/styles.css` logo ve gezinme bağlantılarına en az 44x44 px dokunma alanı verir (390/768/1440 px'te taşma yok). Canlı Chromium denetimi: 84 → 100, 44 px altı hedef 4 → 0.
 - **Kokpitte `fromCharCode.apply` yok:** `web/app.js` dosya baytlarını düz `for` döngüsüyle base64'e çevirir (AEGIS HIGH bulgusu kapandı).
