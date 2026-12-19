@@ -33,7 +33,9 @@ MAX_TOKEN_CHARS = 4096
 MAX_ORG_CHARS = 120
 MAX_SEATS = 1_000_000
 PUBKEY_ENV = "VERITAS_LICENSE_PUBKEY"
-EMBEDDED_PUBLIC_KEYS: dict[str, tuple[int, int]] = {}  # kid -> (x, y); the vendor adds its release public key here (never a private key)
+EMBEDDED_PUBLIC_KEYS: dict[str, tuple[int, int]] = {  # kid -> (x, y), the vendor's release PUBLIC keys (never a private key)
+    "a11dd14ce5c52789": (0x7585de5d86984f3b4b331df3089fd273ad94018f3af84fbb7404a204ca03c4e8, 0x079531f08e0bfa3833eb0e982d2b97e04e98bf3741d68313f5b028e6a9831b43),
+}
 
 # NIST P-256 (FIPS 186-4 / SEC 2 secp256r1)
 P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF

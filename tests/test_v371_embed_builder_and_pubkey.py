@@ -115,6 +115,7 @@ def test_dry_run_is_the_default_and_apply_writes_exactly_the_public_key(tmp_path
     _private, public, kid, point = make_pair(tmp_path)
     capsys.readouterr()
     target = temp_target(tmp_path)
+    base_keys = embedded_in(target)
     before = target.read_bytes()
     base = ["--pub-pem", str(public), "--kid", kid, "--target", str(target)]
     assert embed_pubkey.main(base) == 0
@@ -123,7 +124,7 @@ def test_dry_run_is_the_default_and_apply_writes_exactly_the_public_key(tmp_path
     assert target.read_bytes() == before
     assert embed_pubkey.main([*base, "--apply"]) == 0
     assert json.loads(capsys.readouterr().out)["applied"] is True
-    assert embedded_in(target) == {kid: point}
+    assert embedded_in(target) == {**base_keys, kid: point}
     assert not list(tmp_path.glob("*.tmp")) and "PRIVATE" not in target.read_text(encoding="utf-8").replace('"EC PRIVATE " + "KEY"', "")
     again = target.read_bytes()
     assert embed_pubkey.main([*base, "--apply"]) == 0 and target.read_bytes() == again  # idempotent
@@ -131,6 +132,7 @@ def test_dry_run_is_the_default_and_apply_writes_exactly_the_public_key(tmp_path
 
 def test_a_second_key_is_added_and_a_license_verifies_against_the_embedded_keys(tmp_path, capsys):
     target = temp_target(tmp_path, "\r\n")
+    base_keys = embedded_in(target)
     ids = []
     for index in range(2):
         folder = tmp_path / f"k{index}"
@@ -141,7 +143,7 @@ def test_a_second_key_is_added_and_a_license_verifies_against_the_embedded_keys(
         assert embed_pubkey.main(["--pub-pem", str(public), "--kid", kid, "--target", str(target), "--apply"]) == 0
     capsys.readouterr()
     keys = embedded_in(target)
-    assert sorted(keys) == sorted(ids) and b"\r\n" in target.read_bytes() and b"\n" not in target.read_bytes().replace(b"\r\n", b"")
+    assert sorted(keys) == sorted([*base_keys, *ids]) and b"\r\n" in target.read_bytes() and b"\n" not in target.read_bytes().replace(b"\r\n", b"")
     d = secrets.randbelow(lic.N - 1) + 1
     foreign_kid = lic.key_id(lic.public_from_private(d))
     assert foreign_kid not in keys

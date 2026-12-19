@@ -8,15 +8,24 @@ from tools import release_preflight
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_repo_preflight_passes_with_human_key_warning():
+def test_repo_preflight_passes_with_embedded_keys():
     report = release_preflight.run_preflight(ROOT)
     assert report["ok"] is True, report
     assert report["checks"]["license"] == "PASS"
     assert report["checks"]["dependencies"] == "PASS"
     assert report["checks"]["version_parity"] == "PASS"
     assert report["checks"]["hygiene_scan"] == "PASS"
+    assert report["checks"]["embedded_public_keys"] == "PASS"
+    assert report["warnings"] == []
+    assert release_preflight.main(["--root", str(ROOT), "--strict-keys"]) == 0
+
+
+def test_preflight_strict_keys_fails_when_empty(tmp_path: Path):
+    repo = _make_minimal_repo(tmp_path)
+    report = release_preflight.run_preflight(repo)
+    assert report["ok"] is True
     assert any("[HUMAN_STEP_REQUIRED]" in w for w in report["warnings"])
-    assert release_preflight.main(["--root", str(ROOT), "--strict-keys"]) == 2
+    assert release_preflight.main(["--root", str(repo), "--strict-keys"]) == 2
 
 
 def _make_minimal_repo(tmp_path: Path, *, license_text: str | None = "Copyright (c) 2026 BFTYYR\n", extra: str = "") -> Path:

@@ -123,7 +123,7 @@ def test_cli_traversal_nullbyte_and_http_boundaries(make_proxy):
         resp = conn.getresponse()
         resp.read()
         assert 400 <= resp.status < 500, resp.status
-    except (ConnectionResetError, BrokenPipeError):
+    except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
         pass
     finally:
         conn.close()
