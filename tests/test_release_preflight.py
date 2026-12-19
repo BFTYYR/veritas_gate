@@ -31,9 +31,9 @@ def test_preflight_strict_keys_fails_when_empty(tmp_path: Path):
 def _make_minimal_repo(tmp_path: Path, *, license_text: str | None = "Copyright (c) 2026 BFTYYR\n", extra: str = "") -> Path:
     if license_text is not None:
         (tmp_path / "LICENSE").write_text(license_text, encoding="utf-8")
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "3.9.0"\ndependencies = []\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "3.9.1"\ndependencies = []\n', encoding="utf-8")
     (tmp_path / "veritas_gate" / "licensing").mkdir(parents=True)
-    (tmp_path / "veritas_gate" / "__init__.py").write_text('__version__ = "3.9.0"\n', encoding="utf-8")
+    (tmp_path / "veritas_gate" / "__init__.py").write_text('__version__ = "3.9.1"\n', encoding="utf-8")
     (tmp_path / "veritas_gate" / "licensing" / "offline_license.py").write_text(
         "EMBEDDED_PUBLIC_KEYS: dict[str, tuple[int, int]] = {}\n",
         encoding="utf-8",

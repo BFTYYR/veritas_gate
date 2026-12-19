@@ -192,7 +192,11 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.9.0
+## v3.9.1
+
+- **Yayın paketleme ve sürüm hizalama:** Paket/site/belge sürümü `3.9.1` olarak hizalandı (`OCSF 1.9.0` korundu), gömülü çevrimdışı ECDSA P-256 genel anahtarı `release_preflight --strict-keys` ile doğrulandı, `detectors.py` kart pencereleme iyileştirmesi ve CI/demo/launch kiti eklendi.
+
+### v3.9.0
 
 - **5 MB yükleme kanıtı:** gerçek `web/app.js` base64 yordamı Chromium'da 5 MiB'lik ikili + UTF-8 yük üzerinde Python'la bayt bayt eşleşir; 5 MB `.txt` kokpitten yüklenip maskelenir ve indirilir; ikili içerik temiz 415/422, 7 MiB üstü 413 verir.
 - **Kurcalamaya açık kayıt zinciri:** `fleet.db` olayları `seq / prev_hash / entry_hash` ile zincirlenir (`SHA-256(önceki + olay)`). `verify-chain --db fleet.db [--json]` → `CHAIN_VALID` (çıkış 0, `count`, `tip_hash`) veya `CHAIN_TAMPERED` (çıkış 2, bozulan `seq`). Durum ve ucun ilk 16 hanesi mühürlü A4 filo raporundadır. v3.8 veri tabanları ilk açılışta geriye dönük uyumlu biçimde zincire alınır; kuyruktan silme yalnız `--anchor` ile görülür.

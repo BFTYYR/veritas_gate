@@ -143,7 +143,7 @@ def test_mode_can_be_switched_live_through_the_policy_api(make_proxy, upstream):
 # ------------------------------------------------------------------ local API
 def test_health_stats_verify_chain_and_test_sanitize(make_proxy):
     proxy = make_proxy()
-    assert json.loads(proxy.request("GET", "/api/health")[2]) == {"status": "ok", "version": "3.9.0", "mode": "REDACT_FORWARD", "ledger": "ok"}
+    assert json.loads(proxy.request("GET", "/api/health")[2]) == {"status": "ok", "version": "3.9.1", "mode": "REDACT_FORWARD", "ledger": "ok"}
     status, _, raw = proxy.request("POST", "/api/test-sanitize", {"text": f"IBAN {SECRETS['iban']} tarih 07.12.2026"})
     result = json.loads(raw)
     assert status == 200 and SECRETS["iban"] not in result["sanitized"] and "07.12.2026" in result["sanitized"]
