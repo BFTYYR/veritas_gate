@@ -23,7 +23,7 @@ PRODUCT = "veritas-gate"
 TIERS = ("pilot", "team", "enterprise")
 PAYLOAD_KEYS = frozenset({"v", "product", "tier", "kid", "org", "seats", "iat", "exp"})
 CODES = ("VALID", "MALFORMED", "BAD_BASE64", "BAD_SIGNATURE_LENGTH", "BAD_KEY", "BAD_SIGNATURE", "BAD_PAYLOAD", "WRONG_PRODUCT", "WRONG_KID", "BAD_TIER",
-         "EXPIRED", "NO_KEY")
+         "FUTURE_IAT", "EXPIRED", "NO_KEY")
 TIER_FEATURES: dict[str, frozenset[str]] = {
     "pilot": frozenset({"audit-only", "a4-report"}),
     "team": frozenset({"audit-only", "a4-report", "enforce", "fpe", "profiles", "pack"}),
@@ -32,6 +32,7 @@ TIER_FEATURES: dict[str, frozenset[str]] = {
 MAX_TOKEN_CHARS = 4096
 MAX_ORG_CHARS = 120
 MAX_SEATS = 1_000_000
+MAX_CLOCK_SKEW_SECONDS = 300
 PUBKEY_ENV = "VERITAS_LICENSE_PUBKEY"
 EMBEDDED_PUBLIC_KEYS: dict[str, tuple[int, int]] = {  # kid -> (x, y), the vendor's release PUBLIC keys (never a private key)
     "a11dd14ce5c52789": (0x7585de5d86984f3b4b331df3089fd273ad94018f3af84fbb7404a204ca03c4e8, 0x079531f08e0bfa3833eb0e982d2b97e04e98bf3741d68313f5b028e6a9831b43),
@@ -144,8 +145,11 @@ def _payload_shape(payload: object, raw: bytes) -> bool:
         return False
     seats, iat, exp = payload["seats"], payload["iat"], payload["exp"]
     ints_ok = all(isinstance(x, int) and not isinstance(x, bool) for x in (seats, iat)) and (exp is None or (isinstance(exp, int) and not isinstance(exp, bool)))
-    texts_ok = all(isinstance(payload[k], str) and payload[k] for k in ("product", "tier", "kid", "org")) and len(payload["org"]) <= MAX_ORG_CHARS
-    return ints_ok and texts_ok and 1 <= seats <= MAX_SEATS and iat >= 0 and (exp is None or exp > 0)
+    texts_ok = (
+        all(isinstance(payload[k], str) and payload[k] and not any(ch in payload[k] for ch in "\x00\r\n") for k in ("product", "tier", "kid", "org"))
+        and len(payload["org"]) <= MAX_ORG_CHARS
+    )
+    return ints_ok and texts_ok and 1 <= seats <= MAX_SEATS and iat >= 0 and (exp is None or (exp > 0 and exp > iat))
 
 
 def verify_token(token: object, public_keys: dict[str, tuple[int, int]] | None = None, now: int | None = None) -> dict:
@@ -189,7 +193,10 @@ def verify_token(token: object, public_keys: dict[str, tuple[int, int]] | None =
         return _result("WRONG_KID")
     if payload["tier"] not in TIERS:
         return _result("BAD_TIER")
-    if payload["exp"] is not None and payload["exp"] < (int(time.time()) if now is None else now):
+    moment = int(time.time()) if now is None else now
+    if payload["iat"] > moment + MAX_CLOCK_SKEW_SECONDS:
+        return _result("FUTURE_IAT")
+    if payload["exp"] is not None and payload["exp"] < moment:
         return _result("EXPIRED")
     return _result("VALID", payload)
 
@@ -280,6 +287,27 @@ def parse_public_pem(text: str) -> tuple[int, int]:
     return point
 
 
+def parse_public_pems(text: str) -> list[tuple[int, int]]:
+    """Parse one or more concatenated P-256 SubjectPublicKeyInfo PEM blocks (supports seamless key rotation)."""
+    begin = f"-----BEGIN {_PUB_LABEL}-----"
+    end = f"-----END {_PUB_LABEL}-----"
+    blocks: list[tuple[int, int]] = []
+    cursor = 0
+    while True:
+        start = text.find(begin, cursor)
+        if start < 0:
+            break
+        finish = text.find(end, start)
+        if finish < 0:
+            raise ValueError("unterminated PEM block")
+        block = text[start:finish + len(end)]
+        blocks.append(parse_public_pem(block))
+        cursor = finish + len(end)
+    if not blocks:
+        raise ValueError("no P-256 public key PEM block found")
+    return blocks
+
+
 # ------------------------------------------------------------------------------------------------ key and license lookup
 def default_license_path() -> Path:
     return Path.home() / ".veritas_gate" / "license.vg1"
@@ -296,8 +324,8 @@ def load_public_keys(explicit: str | None = None, env: dict[str, str] | None = N
     path = Path(source) if source else default_pubkey_path()
     try:
         if path.is_file():
-            point = parse_public_pem(path.read_text(encoding="utf-8-sig"))
-            keys[key_id(point)] = point
+            for point in parse_public_pems(path.read_text(encoding="utf-8-sig")):
+                keys[key_id(point)] = point
     except (OSError, ValueError):
         if explicit:
             raise
@@ -307,13 +335,13 @@ def load_public_keys(explicit: str | None = None, env: dict[str, str] | None = N
 def read_token(token_or_path: str) -> str:
     """The argument is a token or the path of a file that holds one (BOM and trailing newline tolerated)."""
     text = token_or_path.strip()
-    if text.startswith(PREFIX + "."):
+    if text.startswith(PREFIX + ".") or "\x00" in text:
         return text
     try:
         path = Path(text)
         if len(text) < 1024 and path.is_file():
             return path.read_text(encoding="utf-8-sig").strip()
-    except OSError:
+    except (OSError, ValueError):
         pass
     return text
 

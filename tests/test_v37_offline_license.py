@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,7 @@ def vendor(tmp_path):
 
     def issue(tier: str, **over) -> str:
         path = tmp_path / f"{tier}.vg1"
+        over.setdefault("iat", int(time.time()) - 10)
         path.write_text(lic.sign_payload(d, payload_for(kid, tier=tier, exp=None, **over)) + "\n", encoding="utf-8")
         return str(path)
 
@@ -168,7 +170,7 @@ def test_pack_needs_team_and_fpe_needs_team_and_an_expired_or_missing_license_ex
     assert main([*base, "--require-license", vendor["issue"]("pilot")]) == 2 and not (tmp_path / "p.md").exists()
     assert main([*base, "--require-license", vendor["issue"]("team")]) == 0 and (tmp_path / "p.md").exists()
     expired = tmp_path / "old.vg1"
-    expired.write_text(lic.sign_payload(vendor["d"], payload_for(vendor["kid"], exp=5)), encoding="utf-8")
+    expired.write_text(lic.sign_payload(vendor["d"], payload_for(vendor["kid"], iat=1, exp=5)), encoding="utf-8")
     capsys.readouterr()
     assert main([*base, "--require-license", str(expired)]) == 2 and "EXPIRED" in capsys.readouterr().err
     assert main([*base, "--require-license", str(tmp_path / "missing.vg1")]) == 2 and "MALFORMED" in capsys.readouterr().err
