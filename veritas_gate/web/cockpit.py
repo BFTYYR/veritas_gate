@@ -1,6 +1,7 @@
 """Static assets of the local cockpit, served by the proxy itself on the same loopback port (no CDN, no inline script)."""
 from __future__ import annotations
 
+from importlib import resources
 from pathlib import Path
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -19,4 +20,8 @@ def asset(path: str) -> tuple[str, bytes] | None:
     entry = _ASSETS.get(path)
     if entry is None:
         return None
-    return entry[1], (WEB_DIR / entry[0]).read_bytes()
+    try:
+        data = resources.files("veritas_gate.web").joinpath(entry[0]).read_bytes()
+    except (FileNotFoundError, OSError, ModuleNotFoundError):
+        data = (WEB_DIR / entry[0]).read_bytes()
+    return entry[1], data
