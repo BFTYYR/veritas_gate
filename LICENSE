@@ -1,0 +1,38 @@
+BFTYYR Source-Available License v1.0
+
+Copyright (c) 2026 BFTYYR
+All rights reserved except as expressly granted below.
+
+1. Evaluation, Audit, and Non-Commercial Grant (Pilot Tier — $0)
+   Permission is granted to view, clone, audit, run automated tests, and
+   evaluate this software ("Software") solely for personal, educational,
+   security-review, or non-commercial evaluation purposes under the Pilot
+   tier ($0, 14-day audit-only evaluation).
+
+2. Commercial, Team, and Production Use
+   Any commercial use, team deployment, enforcement mode (`enforce`),
+   format-preserving redaction, SIEM export, or production CI/enterprise
+   operation requires a valid, paid commercial offline license key (`VG1.`,
+   ECDSA P-256) issued by BFTYYR.
+   Current published tiers:
+     - Pilot:      $0 (14-day audit-only evaluation)
+     - Team:       $499 / month
+     - Enterprise: $2,500 / month
+   To request a commercial offline license key, contact: behlulfaruk0@gmail.com
+
+3. Restrictions
+   Without a separate written agreement from BFTYYR, you may not:
+     (a) resell, sublicense, rent, lease, or offer the Software (or a
+         substantially similar derivative) as a competing commercial product,
+         hosted service, or managed offering;
+     (b) remove, alter, or obscure copyright, attribution, or license notices;
+     (c) bypass, forge, or disable offline license verification (`VG1.`).
+
+4. No Warranty and Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+   BFTYYR OR THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+   WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF
+   OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.

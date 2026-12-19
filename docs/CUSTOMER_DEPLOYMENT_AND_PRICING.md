@@ -21,6 +21,8 @@ Pilot için lisans gerekmez. Pilot planı (`pilot`) yalnız `audit-only` ve A4 r
 | Team | **499 $ / ay** | + `enforce`, FPE, sektör profilleri, `pack` |
 | Enterprise | **2.500 $ / ay** | + SIEM dışa aktarım (CEF/ECS), AEGIS mührü, sınırsız koltuk |
 
+Ticari çevrimdışı lisans anahtarı (`VG1.`) ve pilot paketi talepleri için: `behlulfaruk0@gmail.com`.
+
 ## 3. Çevrimdışı etkinleştirme (`VG1.`)
 
 Satıcı tarafı (internet gerekmez, anahtar depo dışında durur):
@@ -43,7 +45,7 @@ Doğrulama tamamen yereldir; hiçbir veri gönderilmez. Süresi dolan lisans `EX
 
 ## 4. Destek
 
-Sorun olduğunda müşteri tek komut çalıştırır ve zip'i e-postayla gönderir:
+Sorun olduğunda müşteri tek komut çalıştırır ve zip'i `behlulfaruk0@gmail.com` adresine e-postayla gönderir:
 
 ```powershell
 python -B -m veritas_gate support-bundle --out destek.zip

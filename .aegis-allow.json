@@ -4,8 +4,8 @@
     {
       "path": "pyproject.toml",
       "rule_id": "AEGIS-DEP-UNPINNED",
-      "file_sha256": "eac576849f156d0a1349dbc58b0ee472568c39529f137c6066e14713fed39257",
-      "reason": "Build/dev only: runtime dependencies are empty (dependencies = []); the >= bounds are for setuptools (build backend) and the optional dev extra (pytest, ruff, playwright, opencv). Nothing here is installed on a customer machine."
+      "file_sha256": "7d6ae65181664f37afcbd1bcc804624e60691a4f0d208ec1bf2f98d8890418d2",
+      "reason": "Build/dev only: runtime dependencies are empty (dependencies = []); added license = { file = \"LICENSE\" }. The >= bounds are for setuptools (build backend) and the optional dev extra (pytest, ruff, playwright, opencv). Nothing here is installed on a customer machine."
     },
     {
       "path": "tests/test_file_airlock.py",

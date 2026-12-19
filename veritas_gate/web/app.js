@@ -3,6 +3,7 @@
   const $ = (id) => document.getElementById(id);
   const fragment = new URLSearchParams(location.hash.slice(1));
   const token = fragment.get("token") || "";
+  if (token) history.replaceState(null, "", location.pathname + location.search);
   const MODE_NOTE = {
     AUDIT_ONLY: "Veri olduğu gibi gider; yalnız sayılar deftere yazılır.",
     REDACT_FORWARD: "Hassas veri jetona çevrilir; yanıt gelince asıl değerler geri konur.",

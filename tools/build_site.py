@@ -15,15 +15,20 @@ import argparse
 import html
 import os
 import platform
+import re
 import sys
 from pathlib import Path
 
 from tools.build_ciso_brief import build as build_ciso_brief
+from veritas_gate import __version__ as PRODUCT_VERSION
 from veritas_gate.bench.latency_bench import run_benchmark
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "dist" / "site" / "index.html"
 CHECKOUT_URL = ""  # veri-kaynagi: satis baglantisi henuz yok; bos birakilirsa sayfa pilot notu gosterir, bos "#" linki uretmez
+CONTACT_EMAIL_ENV = "VERITAS_CONTACT_EMAIL"
+DEFAULT_CONTACT_EMAIL = "behlulfaruk0@gmail.com"
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 V3_BASELINE = {"p50_ms": 7.17, "throughput": 134.6}  # veri-kaynagi: v3.0 kayit defteri, her istekte yeni baglanti + synchronous=FULL, 2026-12-07 olcumu
 
 CSS = """
@@ -219,7 +224,7 @@ JS = r"""
     verdict.textContent = lines.join(" ");
     verdict.setAttribute("data-state", hits.length ? "block" : "ok");
     sequence += 1;
-    var event = { activity_id: 1, activity_name: "Create", category_uid: 2, category_name: "Findings", class_uid: 2004, class_name: "Detection Finding", type_uid: 200401, severity_id: hits.length ? 4 : (total ? 2 : 1), status: "New", message: action + " (simulator)", metadata: { version: "1.9.0", product: { name: "Veritas-Gate", vendor_name: "VeritasGate" }, sequence: sequence }, finding_info: { title: hits.length ? "MCP tool poisoning detected" : "Sensitive data masked", types: [action] }, unmapped: { entity_counts: res.counts, prev_hash: prevHash } };
+    var event = { activity_id: 1, activity_name: "Create", category_uid: 2, category_name: "Findings", class_uid: 2004, class_name: "Detection Finding", type_uid: 200401, severity_id: hits.length ? 4 : (total ? 2 : 1), status: "New", message: action + " (simulator)", metadata: { version: "1.9.0", product: { name: "Veritas-Gate", vendor_name: "VeritasGate", version: "@@VERSION@@" }, sequence: sequence }, finding_info: { title: hits.length ? "MCP tool poisoning detected" : "Sensitive data masked", types: [action] }, unmapped: { entity_counts: res.counts, prev_hash: prevHash } };
     event.unmapped.entry_hash = sha256(prevHash + JSON.stringify(event));
     prevHash = event.unmapped.entry_hash;
     record.textContent = JSON.stringify(event, null, 2);
@@ -318,7 +323,7 @@ HTML = """<!doctype html>
   @@PILOT@@
 </section>
 </main>
-<footer>VERITAS-GATE · yerel, bağımlılıksız, denetlenebilir. Hukuki eşleme tabloları bilgilendiricidir, hukuki danışmanlık değildir.</footer>
+<footer>VERITAS-GATE v@@VERSION@@ · yerel, bağımlılıksız, denetlenebilir. Hukuki eşleme tabloları bilgilendiricidir, hukuki danışmanlık değildir.</footer>
 <script>@@JS@@</script>
 </body>
 </html>
@@ -334,6 +339,13 @@ def _validated_url(url: str) -> str:
     return url
 
 
+def _validated_email(email: str) -> str:
+    email = email.strip()
+    if len(email) > 254 or ".." in email or not _EMAIL_RE.match(email):
+        raise SystemExit("contact email must be a plain e-mail address")
+    return email
+
+
 def _rows(report: dict) -> str:
     names = {"tokenize": "Maskeleme", "detokenize": "Geri çözme", "ledger_append": "Defter kaydı", "total_per_request": "İstek başına toplam"}
     out = []
@@ -343,8 +355,9 @@ def _rows(report: dict) -> str:
     return "".join(out)
 
 
-def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", requests: int = 500) -> Path:
+def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", contact_email: str = "", requests: int = 500) -> Path:
     url = _validated_url(checkout_url or os.environ.get("VERITAS_CHECKOUT_URL", "") or CHECKOUT_URL)
+    email = _validated_email(contact_email or os.environ.get(CONTACT_EMAIL_ENV, "") or DEFAULT_CONTACT_EMAIL)
     report = run_benchmark(requests)
     total = report["latency_ms"]["total_per_request"]
     rps = report["throughput_req_per_s"]
@@ -353,12 +366,18 @@ def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", requests: int = 50
         cta = f'<a class="btn" href="{safe}" rel="noopener">Satın al</a>'
         pilot = f'<p class="sub">Taşınabilir paket tek zip dosyasıdır ve kurulum gerektirmez. Satın alma sayfası: <a href="{safe}" rel="noopener">{html.escape(url)}</a></p>'
     else:
+        safe_mail = html.escape(email, quote=True)
         cta = '<a class="btn" href="#pilot">Pilot bilgisi</a>'
-        pilot = ('<p class="sub">Satın alma bağlantısı henüz yayında değil, bu yüzden sayfada ödeme düğmesi yok. Pilot için taşınabilir paket '
-                 '<code>veritas_gate_win_portable.zip</code> doğrudan teslim edilir: Python 3.12 dışında bir şey kurmanız gerekmez, '
-                 'tek komutla yerel geçidi başlatır ve kendi verinizle ölçüm alırsınız.</p>')
+        pilot = (
+            '<p class="sub">Çevrimiçi ödeme bağlantısı henüz yayında değil; pilot paketi '
+            '<code>veritas_gate_win_portable.zip</code> ve çevrimdışı ticari lisans anahtarı (<code>VG1.</code>) '
+            f'doğrudan <code>{safe_mail}</code> üzerinden teslim edilir. Python 3.12 dışında bir şey kurmanız gerekmez.</p>'
+            f'<div class="cta"><a class="btn primary" href="mailto:{safe_mail}?subject=VERITAS-GATE%20Pilot%20ve%20Lisans%20Talebi">'
+            'Pilot / Lisans Talebi</a></div>'
+        )
     values = {
-        "CTA": cta, "PILOT": pilot, "JS": JS, "ROWS": _rows(report), "REQUESTS": str(report["requests"]), "ENTITIES": str(report["entities_masked"]),
+        "CTA": cta, "PILOT": pilot, "JS": JS, "VERSION": html.escape(PRODUCT_VERSION),
+        "ROWS": _rows(report), "REQUESTS": str(report["requests"]), "ENTITIES": str(report["entities_masked"]),
         "MISMATCH": str(report["round_trip_mismatches"]), "CHAIN": "geçerli" if report["ledger_chain_ok"] else "BOZUK", "P50": f"{total['p50']:.3f}",
         "THROUGHPUT": f"{rps:.1f}", "BASE_P50": f"{V3_BASELINE['p50_ms']:.2f}", "BASE_RPS": f"{V3_BASELINE['throughput']:.1f}",
         "SPEEDUP": f"{rps / V3_BASELINE['throughput']:.1f}", "PYTHON": report["environment"]["python"], "SYSTEM": platform.system(),
@@ -379,9 +398,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="build dist/site/index.html")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--checkout-url", default="")
+    parser.add_argument("--contact-email", default="")
     parser.add_argument("--requests", type=int, default=500)
     args = parser.parse_args(argv)
-    target = build(args.out, checkout_url=args.checkout_url, requests=args.requests)
+    target = build(args.out, checkout_url=args.checkout_url, contact_email=args.contact_email, requests=args.requests)
     sys.stdout.write(f"{target} ({target.stat().st_size} bytes)\n")
     return 0
 

@@ -291,3 +291,13 @@ python -m pip install -e .[dev]
 python -m pytest -q
 ruff check .
 ```
+
+## License & Commercial Inquiries
+
+Released under the [BFTYYR Source-Available License v1.0](LICENSE) (`Copyright (c) 2026 BFTYYR`). Viewing, cloning, auditing, and non-commercial / personal evaluation under the **Pilot** tier (`$0`, 14-day audit-only evaluation) are permitted. Commercial, team, or production CI/enterprise use requires a valid offline commercial license key (`VG1.`, ECDSA P-256):
+
+- **Pilot:** `$0` (14-day `audit-only` evaluation)
+- **Team:** `$499 / month`
+- **Enterprise:** `$2,500 / month`
+
+To request a commercial offline license key, write to `behlulfaruk0@gmail.com`. See `docs/CUSTOMER_DEPLOYMENT_AND_PRICING.md` for offline verification details.
