@@ -132,22 +132,51 @@ _RE_PHONE = re.compile(
 )
 
 
-def _groups(match: re.Match, text: str, pattern: re.Pattern) -> list[tuple[int, int]]:
-    return [(m.start(), m.end()) for m in re.finditer(pattern, text[match.start():match.end()])]
+_RE_ALNUM_GROUP = re.compile(r"[A-Z0-9]+")
+_RE_DIGIT_GROUP = re.compile(r"\d+")
 
 
 def _windowed(text: str, regex: re.Pattern, group_re: re.Pattern, check: Callable[[str], bool], kind: str) -> list[Detection]:
     """Try the longest run of groups first, then shorter ones, so a valid value next to extra digits is still found."""
     found: list[Detection] = []
     for match in regex.finditer(text):
-        base = match.start()
-        spans = [(base + a, base + b) for a, b in _groups(match, text, group_re)]
+        spans = [(m.start(), m.end()) for m in group_re.finditer(text, match.start(), match.end())]
         accepted = False
         for i in range(len(spans)):
+            start = spans[i][0]
             for j in range(len(spans), i, -1):
-                candidate = text[spans[i][0]:spans[j - 1][1]]
+                end = spans[j - 1][1]
+                candidate = text[start:end]
                 if check(candidate):
-                    found.append(Detection(kind, spans[i][0], spans[j - 1][1], candidate))
+                    found.append(Detection(kind, start, end, candidate))
+                    accepted = True
+                    break
+            if accepted:
+                break
+    return found
+
+
+def _card_windowed(text: str) -> list[Detection]:
+    """Skip impossible digit counts (< 13 or > 19) before slicing or running Luhn checks."""
+    found: list[Detection] = []
+    for match in _RE_CARD.finditer(text):
+        spans = [(m.start(), m.end()) for m in _RE_DIGIT_GROUP.finditer(text, match.start(), match.end())]
+        prefix = [0]
+        for s, e in spans:
+            prefix.append(prefix[-1] + (e - s))
+        accepted = False
+        for i in range(len(spans)):
+            start = spans[i][0]
+            for j in range(len(spans), i, -1):
+                total_digits = prefix[j] - prefix[i]
+                if total_digits < 13:
+                    break
+                if total_digits > 19:
+                    continue
+                end = spans[j - 1][1]
+                candidate = text[start:end]
+                if _card_ok(candidate):
+                    found.append(Detection("CARD", start, end, candidate))
                     accepted = True
                     break
             if accepted:
@@ -156,7 +185,7 @@ def _windowed(text: str, regex: re.Pattern, group_re: re.Pattern, check: Callabl
 
 
 def _card_ok(candidate: str) -> bool:
-    return luhn_valid(re.sub(r"[ -]", "", candidate))
+    return luhn_valid(candidate.replace(" ", "").replace("-", ""))
 
 
 def _free_segments(block: Detection, chosen: list[Detection]) -> list[Detection]:
@@ -202,8 +231,8 @@ def detect(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool
     for regex in _RE_KEYS:
         raw.extend(Detection("APIKEY", m.start(), m.end(), m.group(0)) for m in regex.finditer(text))
     raw.extend(Detection("APIKEY", m.start(1), m.end(1), m.group(1)) for m in _RE_BEARER.finditer(text))
-    raw.extend(_windowed(text, _RE_IBAN, re.compile(r"[A-Z0-9]+"), iban_valid, "IBAN"))
-    raw.extend(_windowed(text, _RE_CARD, re.compile(r"\d+"), _card_ok, "CARD"))
+    raw.extend(_windowed(text, _RE_IBAN, _RE_ALNUM_GROUP, iban_valid, "IBAN"))
+    raw.extend(_card_windowed(text))
     raw.extend(Detection("TCKN", m.start(), m.end(), m.group(0)) for m in _RE_TCKN.finditer(text) if tckn_valid(m.group(0)))
     raw.extend(Detection("EMAIL", m.start(), m.end(), m.group(0)) for m in _RE_EMAIL.finditer(text))
     raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))

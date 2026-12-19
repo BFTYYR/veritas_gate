@@ -1,0 +1,27 @@
+# Offline, zero-dependency VERITAS-GATE CI check (Python 3.12 stdlib only).
+name: veritas-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  veritas-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Health check (zero external dependencies)
+        run: python -B -m veritas_gate doctor --json
+      - name: Strict zero-egress context pack smoke check
+        run: python -B -m veritas_gate pack . --out "${RUNNER_TEMP}/veritas_pack.md" --strict
+      - name: Run 60-second masking proof demo
+        run: python -B examples/demo_scan.py
+      - name: Run release preflight check
+        run: python -B tools/release_preflight.py

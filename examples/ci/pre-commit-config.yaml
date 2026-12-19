@@ -1,0 +1,14 @@
+# Local offline pre-commit hooks for VERITAS-GATE (no network, Python 3.12 stdlib only).
+repos:
+  - repo: local
+    hooks:
+      - id: veritas-doctor
+        name: VERITAS-GATE doctor check
+        entry: python -B -m veritas_gate doctor --json
+        language: system
+        pass_filenames: false
+      - id: veritas-preflight
+        name: VERITAS-GATE release preflight
+        entry: python -B tools/release_preflight.py
+        language: system
+        pass_filenames: false
