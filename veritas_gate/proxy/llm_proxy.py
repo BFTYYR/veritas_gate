@@ -361,19 +361,31 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body)
 
         def _discard_body(self) -> None:
-            """Read (and drop) an unread request body before answering early; closing with unread data makes Windows reset the connection."""
+            """Read (and drop) unread bytes with a short timeout: prevents Windows WinError 10053 on real uploads and blocks slowloris hangs."""
             if getattr(self, "_body_read", False):
                 return
             self._body_read = True
             try:
-                remaining = min(int(self.headers.get("Content-Length") or 0), MAX_BODY)
+                raw_len = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return
-            while remaining > 0:
-                chunk = self.rfile.read(min(remaining, 65536))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
+            if raw_len <= 0:
+                return
+            remaining = min(raw_len, 2 * MAX_BODY)
+            old_timeout = None
+            try:
+                old_timeout = self.connection.gettimeout()
+                self.connection.settimeout(0.25)
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                return
+            finally:
+                with contextlib.suppress(OSError):
+                    self.connection.settimeout(old_timeout)
 
         def _error(self, status: int, code: str, message: str, extra: dict | None = None) -> None:
             if self.command == "POST":
@@ -382,12 +394,13 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
 
         def _local_guard(self, api: bool) -> bool:
             """DNS-rebinding / cross-site guard plus the optional local bearer token."""
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-            if host not in LOOPBACK_NAMES:
+            if not _host_is_loopback(self.headers.get("Host")):
                 self._error(403, "bad_host", "requests must target 127.0.0.1 or localhost")
                 return False
-            origin = self.headers.get("Origin")
-            if origin and urlsplit(origin).hostname not in LOOPBACK_NAMES:
+            if not _origin_is_allowed(self.headers.get("Origin")):
+                self._error(403, "bad_origin", "cross-site requests are not accepted")
+                return False
+            if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
                 self._error(403, "bad_origin", "cross-site requests are not accepted")
                 return False
             if api and config.token and not _token_ok(self.headers.get(TOKEN_HEADER), config.token):
@@ -422,11 +435,40 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 with contextlib.suppress(OSError):
                     self._error(500, "internal_error", "an internal error occurred; nothing about its cause is shown")
 
+        def send_error(self, code, message=None, explain=None):
+            """Never emit stdlib HTML error pages or internal messages."""
+            body = _json_bytes({"error": {"type": "http_error", "message": f"HTTP {int(code)}"}})
+            self._reply(int(code), body)
+
+        def _method_not_allowed(self) -> None:
+            if not self._local_guard(api=False):
+                return
+            self._discard_body()
+            self._reply(405, _json_bytes({"error": {"type": "method_not_allowed", "message": "only GET and POST are allowed"}}), extra={"Allow": "GET, POST"})
+
         def do_GET(self):
             self._guarded(self._route_get)
 
         def do_POST(self):
             self._guarded(self._route_post)
+
+        def do_PUT(self):
+            self._guarded(self._method_not_allowed)
+
+        def do_DELETE(self):
+            self._guarded(self._method_not_allowed)
+
+        def do_PATCH(self):
+            self._guarded(self._method_not_allowed)
+
+        def do_TRACE(self):
+            self._guarded(self._method_not_allowed)
+
+        def do_OPTIONS(self):
+            self._guarded(self._method_not_allowed)
+
+        def do_HEAD(self):
+            self._guarded(self._method_not_allowed)
 
         def _route_get(self):
             path = urlsplit(self.path).path
@@ -436,6 +478,8 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._reply(200, asset[1], asset[0])
                 return
             if not path.startswith("/api/"):
+                if not self._local_guard(api=False):
+                    return
                 self._error(404, "not_found", "unknown path")
                 return
             if not self._local_guard(api=True):
@@ -737,6 +781,34 @@ class _QuietServer(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address) -> None:
         sys.stderr.write("veritas-gate: a request handler failed (details withheld)\n")
+
+
+def _host_is_loopback(raw_host: str | None) -> bool:
+    """Strict Host header check against DNS rebinding: allows 127.0.0.1, localhost, or [::1] with optional valid port."""
+    if not raw_host:
+        return False
+    host = raw_host.strip()
+    if not host or any(ch in host for ch in "@/?#\\\r\n\t "):
+        return False
+    try:
+        parsed = urlsplit(f"http://{host}")
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (parsed.hostname or "").lower() in LOOPBACK_NAMES
+
+
+def _origin_is_allowed(origin: str | None) -> bool:
+    """Allow absent Origin (non-browser CLI) or loopback http(s) Origin without userinfo."""
+    if not origin:
+        return True
+    try:
+        parsed = urlsplit(origin.strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return False
+    return (parsed.hostname or "").lower() in LOOPBACK_NAMES
 
 
 def _token_ok(given: str | None, expected: str) -> bool:

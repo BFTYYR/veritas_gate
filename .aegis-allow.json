@@ -46,7 +46,7 @@
     {
       "path": "veritas_gate/proxy/llm_proxy.py",
       "rule_id": "AEGIS-CROSSFILE-EXFIL-CHAIN",
-      "file_sha256": "243e0da3d8af5a0d6d7d48be6ac7d85c488ef12f2b969b7296bf9af48296b1dc",
+      "file_sha256": "47263576d24a8d7750fc6b6baafeae381ae2a1c7ffeff96aa1f4170f8a7def16",
       "reason": "By design: the proxy connects to the configured LLM upstream over verified TLS to a pinned, SSRF-checked IP; request bodies are redacted first, and the token env var is only the local proxy's own auth."
     }
   ]
