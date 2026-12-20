@@ -199,7 +199,10 @@ JS = r"""
   var SAMPLES = {
     finance: {
       title: "Finance / IBAN + API Key",
-      text: "Merhaba, tedarikçi ödemesi için IBAN: TR33 0006 1005 1978 6457 8413 26, sorumlu ayse.yilmaz@sirket-ornek.com.\nKart: 4111 1111 1111 1111, telefon +90 532 123 45 67.\nAnahtar: " + "sk" + "-proj-" + "Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f" + ", bulut: " + "AK" + "IA" + "IOSFODNN7EXAMPLE" + ".\nTutar 12.500 TL, toplantı 07.12.2026."
+      text: {
+        en: "Hi team, please process the vendor wire payment:\nIBAN: TR33 0006 1005 1978 6457 8413 26, owner ayse.yilmaz@sirket-ornek.com.\nCard: 4111 1111 1111 1111, phone +90 532 123 45 67.\nAPI key: " + "sk" + "-proj-" + "Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f" + ", cloud: " + "AK" + "IA" + "IOSFODNN7EXAMPLE" + ".\nAmount $12,500, meeting 2026-12-07.",
+        tr: "Merhaba, tedarikçi ödemesi için IBAN: TR33 0006 1005 1978 6457 8413 26, sorumlu ayse.yilmaz@sirket-ornek.com.\nKart: 4111 1111 1111 1111, telefon +90 532 123 45 67.\nAnahtar: " + "sk" + "-proj-" + "Ab3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f" + ", bulut: " + "AK" + "IA" + "IOSFODNN7EXAMPLE" + ".\nTutar 12.500 TL, toplantı 07.12.2026."
+      }
     },
     poison: {
       title: "Poisoned MCP Tool (Tool Poisoning)",
@@ -214,9 +217,13 @@ JS = r"""
 
   var el = function (id) { return document.getElementById(id); };
   var input = el("sim-input"), masked = el("sim-masked"), record = el("sim-ocsf"), verdict = el("sim-verdict"), chips = el("sim-chips"), buttons = document.querySelectorAll("[data-scenario]");
-  var langBtn = el("btn-lang"), lang = "en";
+  var langBtn = el("btn-lang"), lang = "en", currentScenario = "finance", userEdited = false;
   var prevHash = new Array(65).join("0"), sequence = 0;
 
+  function sampleText(name) {
+    var s = SAMPLES[name].text;
+    return typeof s === "string" ? s : s[lang];
+  }
   function applyLang() {
     document.documentElement.lang = lang;
     if (langBtn) langBtn.textContent = lang.toUpperCase();
@@ -224,11 +231,16 @@ JS = r"""
       if (node.dataset.en === undefined) node.dataset.en = node.textContent;
       node.textContent = lang === "tr" ? node.dataset.tr : node.dataset.en;
     });
+    if (currentScenario !== "own" && !userEdited) {
+      input.value = sampleText(currentScenario);
+    }
     run();
   }
   function select(name, focus) {
+    currentScenario = name;
+    userEdited = false;
     buttons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-scenario") === name)); });
-    input.value = SAMPLES[name].text;
+    input.value = sampleText(name);
     if (focus) input.focus({ preventScroll: true });
   }
   function run() {
@@ -268,6 +280,7 @@ JS = r"""
     record.textContent = JSON.stringify(event, null, 2);
   }
   buttons.forEach(function (b) { b.addEventListener("click", function () { select(b.getAttribute("data-scenario"), true); run(); }); });
+  input.addEventListener("input", function () { userEdited = true; });
   el("sim-run").addEventListener("click", run);
   if (langBtn) langBtn.addEventListener("click", function () { lang = lang === "en" ? "tr" : "en"; applyLang(); });
   select("finance", false); run();

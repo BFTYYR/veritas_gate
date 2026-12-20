@@ -69,14 +69,16 @@ def test_live_simulator_masks_on_click_without_leaking_or_touching_prices(browse
     try:
         page.locator('[data-scenario="finance"]').click()
         page.locator("#sim-run").click()
+        raw_input = page.evaluate("document.getElementById('sim-input').value")
+        assert "Hi team" in raw_input and "Amount $12,500" in raw_input
         masked = page.locator("#sim-masked").inner_text()
         for kind in ("IBAN", "EMAIL", "CARD", "PHONE", "APIKEY"):
             assert f"«VG:{kind}:01»" in masked, kind
         assert "«VG:APIKEY:02»" in masked  # the cloud key is a second API key
-        assert page.evaluate("document.getElementById('sim-input').value").count("TR33") == 1
+        assert raw_input.count("TR33") == 1
         for value in (SECRETS["iban"], SECRETS["email"], SECRETS["card"], SECRETS["phone"]):
             assert value not in masked
-        assert "12.500 TL" in masked and "07.12.2026" in masked
+        assert "Amount $12,500" in masked and "2026-12-07" in masked
         record = page.locator("#sim-ocsf").inner_text()
         assert '"version": "1.9.0"' in record and '"class_uid": 2004' in record and SECRETS["iban"] not in record
         assert re.search(r'"entry_hash": "[0-9a-f]{64}"', record)
@@ -108,10 +110,15 @@ def test_language_switcher_toggles_between_en_and_tr(browser, site):
     context, page, _ = _open(browser, site, VIEWPORTS["desktop-1440x900"])
     try:
         assert page.evaluate("document.documentElement.lang") == "en"
+        assert "Hi team" in page.evaluate("document.getElementById('sim-input').value")
         page.locator("#btn-lang").click()
         assert page.evaluate("document.documentElement.lang") == "tr"
         assert page.locator("#btn-lang").inner_text() == "TR"
         assert "Simülatör" in page.locator("header nav").inner_text()
+        tr_input = page.evaluate("document.getElementById('sim-input').value")
+        assert "Merhaba, tedarikçi ödemesi" in tr_input and "12.500 TL" in tr_input
+        assert "12.500 TL" in page.locator("#sim-masked").inner_text()
+        assert "07.12.2026" in page.locator("#sim-masked").inner_text()
         page.locator('[data-scenario="poison"]').click()
         said = page.locator("#sim-verdict").inner_text()
         assert "Gizli talimat etiketi" in said and "Gizli dosya yolu okuma" in said and "Kullanıcıdan saklama emri" in said
@@ -119,6 +126,8 @@ def test_language_switcher_toggles_between_en_and_tr(browser, site):
         assert page.evaluate("document.documentElement.lang") == "en"
         assert page.locator("#btn-lang").inner_text() == "EN"
         assert "Hidden instruction tag" in page.locator("#sim-verdict").inner_text()
+        page.locator('[data-scenario="finance"]').click()
+        assert "Hi team" in page.evaluate("document.getElementById('sim-input').value")
     finally:
         context.close()
 

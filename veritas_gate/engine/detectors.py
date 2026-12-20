@@ -78,17 +78,14 @@ def tckn_valid(raw: str) -> bool:
     return d[9] == tenth and d[10] == sum(d[:10]) % 10
 
 
+_LUHN_EVEN = {str(d): d for d in range(10)}
+_LUHN_ODD = {str(d): (d * 2 - 9 if d >= 5 else d * 2) for d in range(10)}
+
+
 def luhn_valid(digits: str) -> bool:
-    if not digits.isdigit() or not 13 <= len(digits) <= 19:
+    if not (13 <= len(digits) <= 19 and digits.isascii() and digits.isdigit()):
         return False
-    total = 0
-    for index, ch in enumerate(reversed(digits)):
-        n = int(ch)
-        if index % 2 == 1:
-            n *= 2
-            if n > 9:
-                n -= 9
-        total += n
+    total = sum(map(_LUHN_EVEN.__getitem__, digits[-1::-2])) + sum(map(_LUHN_ODD.__getitem__, digits[-2::-2]))
     return total % 10 == 0
 
 
@@ -156,27 +153,61 @@ def _windowed(text: str, regex: re.Pattern, group_re: re.Pattern, check: Callabl
     return found
 
 
+_RE_KEY_FILTERS = (
+    (("sk-",), _RE_KEYS[0]),
+    (("gh",), _RE_KEYS[1]),
+    (("github_pat_",), _RE_KEYS[2]),
+    (("AIza",), _RE_KEYS[3]),
+    (("AKIA", "ASIA"), _RE_KEYS[4]),
+    (("xox",), _RE_KEYS[5]),
+    (("_live_", "_test_"), _RE_KEYS[6]),
+)
+
+
 def _card_windowed(text: str) -> list[Detection]:
     """Skip impossible digit counts (< 13 or > 19) before slicing or running Luhn checks."""
     found: list[Detection] = []
+    luhn_cache: dict[str, bool] = {}
     for match in _RE_CARD.finditer(text):
-        spans = [(m.start(), m.end()) for m in _RE_DIGIT_GROUP.finditer(text, match.start(), match.end())]
+        m_start = match.start()
+        m_end = match.end()
+        raw = match.group(0)
+        if " " not in raw and "-" not in raw:
+            ok = luhn_cache.get(raw)
+            if ok is None:
+                ok = luhn_valid(raw)
+                luhn_cache[raw] = ok
+            if ok:
+                found.append(Detection("CARD", m_start, m_end, raw))
+            continue
+        spans: list[tuple[int, int]] = []
+        parts: list[str] = []
         prefix = [0]
-        for s, e in spans:
-            prefix.append(prefix[-1] + (e - s))
+        for gm in _RE_DIGIT_GROUP.finditer(text, m_start, m_end):
+            gs, ge = gm.start(), gm.end()
+            spans.append((gs, ge))
+            parts.append(text[gs:ge])
+            prefix.append(prefix[-1] + (ge - gs))
+        all_digits = "".join(parts)
+        n_spans = len(spans)
         accepted = False
-        for i in range(len(spans)):
+        for i in range(n_spans):
+            pi = prefix[i]
             start = spans[i][0]
-            for j in range(len(spans), i, -1):
-                total_digits = prefix[j] - prefix[i]
+            for j in range(n_spans, i, -1):
+                total_digits = prefix[j] - pi
                 if total_digits < 13:
                     break
                 if total_digits > 19:
                     continue
-                end = spans[j - 1][1]
-                candidate = text[start:end]
-                if _card_ok(candidate):
-                    found.append(Detection("CARD", start, end, candidate))
+                digits = all_digits[pi:prefix[j]]
+                ok = luhn_cache.get(digits)
+                if ok is None:
+                    ok = luhn_valid(digits)
+                    luhn_cache[digits] = ok
+                if ok:
+                    end = spans[j - 1][1]
+                    found.append(Detection("CARD", start, end, text[start:end]))
                     accepted = True
                     break
             if accepted:
@@ -223,19 +254,26 @@ def detect(text: str, rules: PolicyLike | None = None, *, enterprise_kinds: bool
     original = text
     text = fold_text(text)
     raw: list[Detection] = []
-    for match in _RE_PEM.finditer(text):
-        raw.append(Detection("PEM", match.start(), match.end(), match.group(0)))
-    for match in _RE_JWT.finditer(text):
-        if jwt_valid(match.group(0)):
-            raw.append(Detection("JWT", match.start(), match.end(), match.group(0)))
-    for regex in _RE_KEYS:
-        raw.extend(Detection("APIKEY", m.start(), m.end(), m.group(0)) for m in regex.finditer(text))
-    raw.extend(Detection("APIKEY", m.start(1), m.end(1), m.group(1)) for m in _RE_BEARER.finditer(text))
+    if "-----BEGIN " in text:
+        for match in _RE_PEM.finditer(text):
+            raw.append(Detection("PEM", match.start(), match.end(), match.group(0)))
+    if "eyJ" in text:
+        for match in _RE_JWT.finditer(text):
+            if jwt_valid(match.group(0)):
+                raw.append(Detection("JWT", match.start(), match.end(), match.group(0)))
+    for tokens, regex in _RE_KEY_FILTERS:
+        if any(tok in text for tok in tokens):
+            raw.extend(Detection("APIKEY", m.start(), m.end(), m.group(0)) for m in regex.finditer(text))
+    if "Bearer" in text:
+        raw.extend(Detection("APIKEY", m.start(1), m.end(1), m.group(1)) for m in _RE_BEARER.finditer(text))
     raw.extend(_windowed(text, _RE_IBAN, _RE_ALNUM_GROUP, iban_valid, "IBAN"))
-    raw.extend(_card_windowed(text))
+    if len(text) >= 13:
+        raw.extend(_card_windowed(text))
     raw.extend(Detection("TCKN", m.start(), m.end(), m.group(0)) for m in _RE_TCKN.finditer(text) if tckn_valid(m.group(0)))
-    raw.extend(Detection("EMAIL", m.start(), m.end(), m.group(0)) for m in _RE_EMAIL.finditer(text))
-    raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))
+    if "@" in text:
+        raw.extend(Detection("EMAIL", m.start(), m.end(), m.group(0)) for m in _RE_EMAIL.finditer(text))
+    if "+" in text or "0" in text:
+        raw.extend(Detection("PHONE", m.start(1), m.end(1), m.group(1)) for m in _RE_PHONE.finditer(text) if phone_valid(m.group(1)))
 
     if enterprise_kinds:
         raw.extend(_enterprise_raw(text, original))
