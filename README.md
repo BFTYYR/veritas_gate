@@ -192,7 +192,11 @@ python -B -m veritas_gate uninstall --apply --purge-data   # ledger ve raporlar 
 
 `config.json` yalnız mod, profil, redaksiyon biçimi ve port tutar; API anahtarı veya sır saklanmaz. `--autostart` isteğe bağlıdır ve yalnız `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VeritasGate` değerini yazar. `launch_veritas_gate.pyw --proxy` eski davranışı (pencere olmadan proxy + cockpit) korur.
 
-## v3.9.1
+## v3.9.2
+
+- **Derin sertleştirme ve uyum mührü:** Proxy `Host`/`Origin`/metot/gövde CSRF korumaları, `iat` clock-skew ve çoklu PEM anahtar rotasyonu, Creem.io/CWS uyumlu `privacy.html`, `terms.html`, `refund.html` sayfaları, isteğe bağlı `--base-url` / `SITE_BASE_URL` kanonik/OG desteği ve `release_preflight` yasal sayfa kontrolü eklendi (`OCSF 1.9.0` korundu).
+
+### v3.9.1
 
 - **Yayın paketleme ve sürüm hizalama:** Paket/site/belge sürümü `3.9.1` olarak hizalandı (`OCSF 1.9.0` korundu), gömülü çevrimdışı ECDSA P-256 genel anahtarı `release_preflight --strict-keys` ile doğrulandı, `detectors.py` kart pencereleme iyileştirmesi ve CI/demo/launch kiti eklendi.
 

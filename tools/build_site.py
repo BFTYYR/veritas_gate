@@ -26,6 +26,7 @@ from veritas_gate.bench.latency_bench import run_benchmark
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "dist" / "site" / "index.html"
 CHECKOUT_URL = ""  # veri-kaynagi: satis baglantisi henuz yok; bos birakilirsa sayfa pilot notu gosterir, bos "#" linki uretmez
+SITE_BASE_URL_ENV = "SITE_BASE_URL"
 CONTACT_EMAIL_ENV = "VERITAS_CONTACT_EMAIL"
 DEFAULT_CONTACT_EMAIL = "behlulfaruk0@gmail.com"
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
@@ -76,6 +77,7 @@ pre.out { margin: 0; min-height: 120px; padding: 12px; border: 1px solid var(--l
 .verdict[data-state="ok"] { border-color: var(--ok); color: var(--ok); }
 .verdict[data-state="block"] { border-color: var(--bad); color: var(--bad); }
 .note { margin: 12px 0 0; color: var(--muted); font-size: .92rem; }
+.note a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0 4px; color: var(--text); text-decoration: underline; }
 table { width: 100%; border-collapse: collapse; margin: 0; }
 caption { padding: 0 0 10px; color: var(--muted); text-align: left; font-size: .92rem; }
 th, td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: right; font-size: .95rem; }
@@ -90,6 +92,17 @@ thead th { color: var(--muted); font-weight: 600; }
 .card p { margin: 0; color: var(--muted); }
 code { font-family: var(--mono); font-size: .92em; overflow-wrap: anywhere; }
 footer { max-width: 1120px; margin: 0 auto; padding: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
+.foot-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 12px; align-items: center; }
+.foot-links a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0 8px; color: var(--muted); text-decoration: underline; overflow-wrap: anywhere; border-radius: 6px; }
+.foot-links a:hover, .foot-links a:focus-visible { color: var(--text); background: var(--raise); outline: none; }
+.legal-card { padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); margin-top: 16px; min-width: 0; }
+.legal-card p, .legal-card li { color: var(--muted); }
+.legal-card ul { margin: 8px 0 0; padding-left: 20px; }
+.plan-cards { margin-bottom: 18px; }
+.price { margin: 6px 0 10px; font-size: 1.6rem; font-weight: 700; color: var(--text); }
+.price span { font-size: .92rem; font-weight: 400; color: var(--muted); }
+.plan-list { margin: 0; padding-left: 18px; color: var(--muted); font-size: .94rem; }
+.plan-list li { margin-bottom: 4px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 @media (max-width: 480px) { main { padding: 0 16px 48px; } .top { padding: 8px 12px; } th, td { padding: 9px 4px; font-size: .88rem; } }
 """
@@ -245,6 +258,7 @@ HTML = """<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>VERITAS-GATE | Yapay zekâya giden her veri, çıkmadan önce maskelenir</title>
 <meta name="description" content="Yerel çalışan, bağımlılıksız LLM gizlilik geçidi: IBAN, TCKN, kart ve API anahtarını maskeler, MCP araçlarını denetler, zincirli defter tutar.">
+@@META@@
 </head>
 <body>
 <header class="top">
@@ -319,24 +333,207 @@ HTML = """<!doctype html>
 </section>
 
 <section id="pilot" aria-labelledby="h-pilot">
-  <h2 id="h-pilot">Pilot</h2>
+  <h2 id="h-pilot">Planlar ve Pilot</h2>
+  <div class="cards plan-cards">
+    <article class="card">
+      <h3>Pilot</h3>
+      <p class="price">$0 <span>/ 14 gün</span></p>
+      <ul class="plan-list">
+        <li>Pasif <code>audit-only</code> denetim</li>
+        <li>A4 CISO teknik raporu</li>
+        <li>Lisans anahtarı gerekmez</li>
+      </ul>
+    </article>
+    <article class="card">
+      <h3>Team</h3>
+      <p class="price">$499 <span>/ ay</span></p>
+      <ul class="plan-list">
+        <li>Pilot kapsamının tamamı</li>
+        <li><code>enforce</code> modu ve FPE jetonları</li>
+        <li>MCP araç koruması ve Ofis hava kilidi</li>
+      </ul>
+    </article>
+    <article class="card">
+      <h3>Enterprise</h3>
+      <p class="price">$2.500 <span>/ ay</span></p>
+      <ul class="plan-list">
+        <li>Team kapsamının tamamı</li>
+        <li>SIEM dışa aktarımı (CEF / ECS / OCSF 1.9.0)</li>
+        <li><code>aegis.lock/1</code> doğrulaması ve sınırsız koltuk</li>
+      </ul>
+    </article>
+  </div>
+  <p class="note">Ticari abonelikler istenildiği an iptal edilir; ilk satın alımdan itibaren 14 gün içinde koşulsuz iade hakkı vardır. Ayrıntılar için <a href="refund.html">İade Politikası</a> sayfasına bakın.</p>
   @@PILOT@@
 </section>
 </main>
-<footer>VERITAS-GATE v@@VERSION@@ · yerel, bağımlılıksız, denetlenebilir. Hukuki eşleme tabloları bilgilendiricidir, hukuki danışmanlık değildir.</footer>
+<footer>
+  <p>VERITAS-GATE v@@VERSION@@ · Copyright (c) 2026 BFTYYR · yerel, bağımlılıksız, denetlenebilir. Hukuki eşleme tabloları bilgilendiricidir, hukuki danışmanlık değildir.</p>
+  <nav class="foot-links" aria-label="Yasal bağlantılar">
+    <a href="privacy.html">Gizlilik Politikası</a>
+    <a href="terms.html">Kullanım Koşulları</a>
+    <a href="refund.html">İade Politikası</a>
+    <a href="mailto:@@EMAIL@@">@@EMAIL@@</a>
+  </nav>
+</footer>
 <script>@@JS@@</script>
 </body>
 </html>
 """
 
 
-def _validated_url(url: str) -> str:
+def _validated_url(url: str, label: str = "checkout url") -> str:
     url = url.strip()
     if url and not url.startswith("https://"):
-        raise SystemExit("checkout url must start with https://")
+        raise SystemExit(f"{label} must start with https://")
     if url and any(ch in url for ch in " \"'<>\n\r"):
-        raise SystemExit("checkout url contains forbidden characters")
+        raise SystemExit(f"{label} contains forbidden characters")
     return url
+
+
+def _canonical_meta(base_url: str, filename: str, title: str, description: str) -> str:
+    if not base_url:
+        return ""
+    canonical = html.escape(f"{base_url.rstrip('/')}/{filename}", quote=True)
+    safe_title = html.escape(title, quote=True)
+    safe_desc = html.escape(description, quote=True)
+    return (
+        f'<link rel="canonical" href="{canonical}">\n'
+        f'<meta property="og:type" content="website">\n'
+        f'<meta property="og:url" content="{canonical}">\n'
+        f'<meta property="og:title" content="{safe_title}">\n'
+        f'<meta property="og:description" content="{safe_desc}">'
+    )
+
+
+def _legal_page_html(
+    *,
+    title: str,
+    eyebrow: str,
+    heading: str,
+    description: str,
+    sections: list[tuple[str, list[str]]],
+    email: str,
+    version: str,
+    base_url: str,
+    filename: str,
+) -> str:
+    safe_mail = html.escape(email, quote=True)
+    safe_ver = html.escape(version)
+    meta = _canonical_meta(base_url, filename, title, description)
+    body_sections = []
+    for sec_title, paragraphs in sections:
+        paras = "".join(f"<p>{p}</p>" for p in paragraphs)
+        body_sections.append(f'<section class="legal-card"><h2>{html.escape(sec_title)}</h2>{paras}</section>')
+    return (
+        '<!doctype html>\n<html lang="tr">\n<head>\n'
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<meta name="color-scheme" content="dark">\n'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">\n'
+        f'<title>{html.escape(title)}</title>\n'
+        f'<meta name="description" content="{html.escape(description, quote=True)}">\n'
+        f"{meta}\n"
+        f"<style>{CSS}</style>\n</head>\n<body>\n"
+        '<header class="top">\n'
+        '  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>VERITAS-GATE</div>\n'
+        '  <nav aria-label="Gezinme"><a href="index.html">Ana sayfa</a><a href="privacy.html">Gizlilik</a><a href="terms.html">Koşullar</a><a href="refund.html">İade</a></nav>\n'
+        "</header>\n<main>\n"
+        '<section class="hero">\n'
+        f'  <p class="eyebrow">{html.escape(eyebrow)}</p>\n'
+        f"  <h1>{html.escape(heading)}</h1>\n"
+        f'  <p class="lead">{html.escape(description)}</p>\n'
+        '  <div class="cta"><a class="btn" href="index.html">Ana sayfaya dön</a></div>\n'
+        "</section>\n"
+        + "".join(body_sections)
+        + "\n</main>\n<footer>\n"
+        f"  <p>VERITAS-GATE v{safe_ver} · Copyright (c) 2026 BFTYYR · Son güncelleme: 2026-12-20.</p>\n"
+        '  <nav class="foot-links" aria-label="Yasal bağlantılar">'
+        '<a href="index.html">Ana sayfa</a>'
+        '<a href="privacy.html">Gizlilik Politikası</a>'
+        '<a href="terms.html">Kullanım Koşulları</a>'
+        '<a href="refund.html">İade Politikası</a>'
+        f'<a href="mailto:{safe_mail}">{safe_mail}</a></nav>\n'
+        "</footer>\n</body>\n</html>\n"
+    )
+
+
+def _write_legal_pages(out_dir: Path, *, email: str, version: str, base_url: str) -> None:
+    safe_mail = html.escape(email, quote=True)
+    pages = {
+        "privacy.html": {
+            "title": "VERITAS-GATE | Gizlilik Politikası",
+            "eyebrow": "Gizlilik ve Sıfır Veri Toplama",
+            "heading": "Gizlilik Politikası",
+            "description": "VERITAS-GATE yerelde (127.0.0.1) çalışır; ham veri, istem, anahtar veya telemetri toplamaz ve dışarı göndermez.",
+            "sections": [
+                ("1. Veri Toplama ve Telemetri", [
+                    "VERITAS-GATE yalnızca cihazınızda (<code>127.0.0.1</code>) çalışan, sıfır bağımlılıklı bir mühendislik aracıdır. İstem metinlerini, dosya içeriklerini, API anahtarlarını veya kullanım telemetrisini toplamaz, satmaz ve sunuculara iletmez.",
+                    "Denetim defteri yalnızca cihazınızda tutulur; varsayılan olarak tür ve sayı içerir, ham hassas değerleri saklamaz.",
+                ]),
+                ("2. Çevrimdışı Lisans Doğrulama", [
+                    "Ticari <code>VG1.</code> lisans anahtarları cihazınızda ECDSA P-256 matematiğiyle çevrimdışı doğrulanır. Lisans sunucusu veya ağ üzerinden doğrulama çağrısı yoktur.",
+                ]),
+                ("3. Ödeme ve Web Sitesi", [
+                    "Bu tanıtım sitesi çerez, analiz aracı, üçüncü taraf yazı tipi veya CDN kullanmaz; Content-Security-Policy (<code>connect-src 'none'</code>) dış ağ çağrılarını engeller.",
+                    "Çevrimiçi ödeme bağlantısı etkinleştirildiğinde faturalandırma ve vergi işlemleri Merchant of Record sıfatıyla Creem.io tarafından yürütülür; ödeme kartı bilgileri BFTYYR tarafından görülmez veya saklanmaz.",
+                ]),
+                ("4. İletişim", [
+                    f"Gizlilik soruları ve veri talepleri için <a href=\"mailto:{safe_mail}\">{safe_mail}</a> adresine yazabilirsiniz. Sağlayıcı: BFTYYR.",
+                ]),
+            ],
+        },
+        "terms.html": {
+            "title": "VERITAS-GATE | Kullanım Koşulları",
+            "eyebrow": "Lisans ve Kullanım Şartları",
+            "heading": "Kullanım Koşulları",
+            "description": "VERITAS-GATE (Copyright (c) 2026 BFTYYR) kullanım kapsamı, ticari lisanslar ve sorumluluk sınırı.",
+            "sections": [
+                ("1. Ürün Kapsamı ve Lisans", [
+                    "VERITAS-GATE, BFTYYR Source-Available License v1.0 kapsamında sunulur. Pilot planı ($0 / 14 gün) kişisel ve değerlendirme amaçlıdır. Ticari, ekip ve kurumsal üretim kullanımı için geçerli çevrimdışı Team ($499/ay) veya Enterprise ($2.500/ay) lisansı gerekir.",
+                ]),
+                ("2. Hukuki Danışmanlık Değildir", [
+                    "VERITAS-GATE bir mühendislik ve teknik denetim aracıdır. Rapordaki KVKK, EU AI Act ve OWASP eşlemeleri bilgilendirme amaçlıdır; hukuki danışmanlık, sertifika veya mevzuat uyum garantisi oluşturmaz.",
+                ]),
+                ("3. Doğru Kullanım ve Güvenlik", [
+                    "Yazılım yalnızca kendi yetkinizdeki sistemlerde veri gizliliğini korumak ve güvenlik denetimi yapmak için kullanılır. Yürürlükteki yasaların yasakladığı amaçlarla kullanılamaz.",
+                ]),
+                ("4. Değişiklik ve İletişim", [
+                    f"Koşullarla ilgili sorularınız için <a href=\"mailto:{safe_mail}\">{safe_mail}</a> adresinden BFTYYR ile iletişime geçebilirsiniz.",
+                ]),
+            ],
+        },
+        "refund.html": {
+            "title": "VERITAS-GATE | İade ve İptal Politikası",
+            "eyebrow": "Adil ve Şeffaf Faturalandırma",
+            "heading": "İade ve İptal Politikası",
+            "description": "14 günlük koşulsuz iade hakkı ve istenildiği an abonelik iptali.",
+            "sections": [
+                ("1. 14 Günlük İade Garantisi", [
+                    f"İlk ticari satın alımınızdan itibaren 14 gün içinde herhangi bir gerekçe göstermeden tam iade talep edebilirsiniz. Sipariş bilginizle <a href=\"mailto:{safe_mail}\">{safe_mail}</a> adresine yazmanız yeterlidir.",
+                ]),
+                ("2. Anında Abonelik İptali", [
+                    "Aylık Team ($499/ay) ve Enterprise ($2.500/ay) abonelikleri herhangi bir taahhüt veya cayma ücreti olmadan istenildiği an iptal edilebilir. İptal sonrası bir sonraki dönem için ücret alınmaz; ödenmiş dönem sonuna kadar erişim sürer.",
+                ]),
+                ("3. Ödeme Altyapısı ve Destek", [
+                    f"Çevrimiçi satın alımlar Creem.io üzerinden işlendiğinde iadeler aynı ödeme yöntemine Creem.io tarafından aktarılır. Doğrudan lisans ve iade talepleri için <a href=\"mailto:{safe_mail}\">{safe_mail}</a> adresine ulaşabilirsiniz.",
+                ]),
+            ],
+        },
+    }
+    for filename, spec in pages.items():
+        content = _legal_page_html(
+            title=spec["title"],
+            eyebrow=spec["eyebrow"],
+            heading=spec["heading"],
+            description=spec["description"],
+            sections=spec["sections"],
+            email=email,
+            version=version,
+            base_url=base_url,
+            filename=filename,
+        )
+        (out_dir / filename).write_bytes(content.encode("utf-8"))
 
 
 def _validated_email(email: str) -> str:
@@ -355,18 +552,26 @@ def _rows(report: dict) -> str:
     return "".join(out)
 
 
-def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", contact_email: str = "", requests: int = 500) -> Path:
+def build(
+    out: Path = DEFAULT_OUT,
+    *,
+    checkout_url: str = "",
+    contact_email: str = "",
+    base_url: str = "",
+    requests: int = 500,
+) -> Path:
     url = _validated_url(checkout_url or os.environ.get("VERITAS_CHECKOUT_URL", "") or CHECKOUT_URL)
+    site_base = _validated_url(base_url or os.environ.get(SITE_BASE_URL_ENV, ""), label="base url").rstrip("/")
     email = _validated_email(contact_email or os.environ.get(CONTACT_EMAIL_ENV, "") or DEFAULT_CONTACT_EMAIL)
     report = run_benchmark(requests)
     total = report["latency_ms"]["total_per_request"]
     rps = report["throughput_req_per_s"]
+    safe_mail = html.escape(email, quote=True)
     if url:
         safe = html.escape(url, quote=True)
         cta = f'<a class="btn" href="{safe}" rel="noopener">Satın al</a>'
         pilot = f'<p class="sub">Taşınabilir paket tek zip dosyasıdır ve kurulum gerektirmez. Satın alma sayfası: <a href="{safe}" rel="noopener">{html.escape(url)}</a></p>'
     else:
-        safe_mail = html.escape(email, quote=True)
         cta = '<a class="btn" href="#pilot">Pilot bilgisi</a>'
         pilot = (
             '<p class="sub">Çevrimiçi ödeme bağlantısı henüz yayında değil; pilot paketi '
@@ -375,8 +580,15 @@ def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", contact_email: str
             f'<div class="cta"><a class="btn primary" href="mailto:{safe_mail}?subject=VERITAS-GATE%20Pilot%20ve%20Lisans%20Talebi">'
             'Pilot / Lisans Talebi</a></div>'
         )
+    meta = _canonical_meta(
+        site_base,
+        "index.html",
+        "VERITAS-GATE | Yapay zekâya giden her veri, çıkmadan önce maskelenir",
+        "Yerel çalışan, bağımlılıksız LLM gizlilik geçidi: IBAN, TCKN, kart ve API anahtarını maskeler, MCP araçlarını denetler, zincirli defter tutar.",
+    )
     values = {
         "CTA": cta, "PILOT": pilot, "JS": JS, "VERSION": html.escape(PRODUCT_VERSION),
+        "EMAIL": safe_mail, "META": meta,
         "ROWS": _rows(report), "REQUESTS": str(report["requests"]), "ENTITIES": str(report["entities_masked"]),
         "MISMATCH": str(report["round_trip_mismatches"]), "CHAIN": "geçerli" if report["ledger_chain_ok"] else "BOZUK", "P50": f"{total['p50']:.3f}",
         "THROUGHPUT": f"{rps:.1f}", "BASE_P50": f"{V3_BASELINE['p50_ms']:.2f}", "BASE_RPS": f"{V3_BASELINE['throughput']:.1f}",
@@ -390,6 +602,7 @@ def build(out: Path = DEFAULT_OUT, *, checkout_url: str = "", contact_email: str
         raise SystemExit("unfilled template marker in page")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(page.encode("utf-8"))
+    _write_legal_pages(out.parent, email=email, version=PRODUCT_VERSION, base_url=site_base)
     build_ciso_brief(out.with_name("ciso-brief.html"), report=report)  # the A4 brief the hero links to, from the same measured run
     return out
 
@@ -399,9 +612,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--checkout-url", default="")
     parser.add_argument("--contact-email", default="")
+    parser.add_argument("--base-url", default="", help="Optional https:// custom domain for canonical/OG metadata")
     parser.add_argument("--requests", type=int, default=500)
     args = parser.parse_args(argv)
-    target = build(args.out, checkout_url=args.checkout_url, contact_email=args.contact_email, requests=args.requests)
+    target = build(
+        args.out,
+        checkout_url=args.checkout_url,
+        contact_email=args.contact_email,
+        base_url=args.base_url,
+        requests=args.requests,
+    )
     sys.stdout.write(f"{target} ({target.stat().st_size} bytes)\n")
     return 0
 
