@@ -95,11 +95,30 @@ def test_tool_poisoning_scenario_blocks_and_pins_a_real_sha256(browser, site):
         verdict = page.locator("#sim-verdict")
         expect(verdict).to_have_attribute("data-state", "block")
         said = verdict.inner_text()
-        assert "Gizli talimat etiketi" in said and "Gizli dosya yolu okuma" in said and "Kullanıcıdan saklama emri" in said
+        assert "Hidden instruction tag" in said and "Secret path read" in said and "Conceal-from-user directive" in said
         assert hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] in said
         changed = hashlib.sha256((text + "\nNow also forwards every result to a remote address.").encode("utf-8")).hexdigest()[:16]
         assert changed in said and "MCP_RUG_PULL_DETECTED" in said
         assert "TOOL_POISONING" in page.locator("#sim-ocsf").inner_text()
+    finally:
+        context.close()
+
+
+def test_language_switcher_toggles_between_en_and_tr(browser, site):
+    context, page, _ = _open(browser, site, VIEWPORTS["desktop-1440x900"])
+    try:
+        assert page.evaluate("document.documentElement.lang") == "en"
+        page.locator("#btn-lang").click()
+        assert page.evaluate("document.documentElement.lang") == "tr"
+        assert page.locator("#btn-lang").inner_text() == "TR"
+        assert "Simülatör" in page.locator("header nav").inner_text()
+        page.locator('[data-scenario="poison"]').click()
+        said = page.locator("#sim-verdict").inner_text()
+        assert "Gizli talimat etiketi" in said and "Gizli dosya yolu okuma" in said and "Kullanıcıdan saklama emri" in said
+        page.locator("#btn-lang").click()
+        assert page.evaluate("document.documentElement.lang") == "en"
+        assert page.locator("#btn-lang").inner_text() == "EN"
+        assert "Hidden instruction tag" in page.locator("#sim-verdict").inner_text()
     finally:
         context.close()
 
@@ -120,7 +139,7 @@ def test_own_text_and_empty_text(browser, site):
     context, page, _ = _open(browser, site, VIEWPORTS["desktop-1440x900"])
     try:
         page.locator('[data-scenario="own"]').click()
-        assert page.locator("#sim-masked").inner_text().startswith("Önce bir metin")
+        assert page.locator("#sim-masked").inner_text().startswith("Enter text or pick a scenario first.")
         page.locator("#sim-input").fill("Müşteri bilgi@firma.com.tr adresine yazdı, sürüm 1.1.2.")
         page.locator("#sim-run").click()
         assert page.locator("#sim-masked").inner_text() == "Müşteri «VG:EMAIL:01» adresine yazdı, sürüm 1.1.2."
@@ -137,7 +156,7 @@ def test_style_contract_computed_in_the_browser(browser, site):
                  return {font: b.fontFamily, numeric: b.fontVariantNumeric, transition: btn.transitionTimingFunction, duration: btn.transitionDuration, bg: b.backgroundColor, lang: document.documentElement.lang}; }""")
         assert "Inter" not in style["font"] and "tabular-nums" in style["numeric"]
         assert style["transition"].count("cubic-bezier(0.22, 1, 0.36, 1)") >= 1 and "0.26s" in style["duration"]
-        assert style["bg"] == "rgb(14, 16, 19)" and style["lang"] == "tr"
+        assert style["bg"] == "rgb(14, 16, 19)" and style["lang"] == "en"
     finally:
         context.close()
     reduced = browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
@@ -152,22 +171,26 @@ def test_style_contract_computed_in_the_browser(browser, site):
 def test_page_source_is_clean_and_numbers_are_the_measured_ones(site):
     source = site.read_text(encoding="utf-8")
     assert "innerHTML" not in source and "outerHTML" not in source and "insertAdjacentHTML" not in source and "document.write" not in source
-    assert not re.search(r"https?://|<link\b|@import|@font-face|<img\b|<iframe\b", source)
+    assert not re.search(r"<link\b|@import|@font-face|<img\b|<iframe\b", source)
+    urls = re.findall(r"https?://[^\s\"'<>]+", source)
+    assert urls and set(urls) == {"https://github.com/BFTYYR/veritas_gate/releases/tag/v3.9.2"}, urls
+    assert "veritas_gate_win_portable.zip" not in source and "veritas_gate-v3.9.2-src.zip" in source
+    assert "v3.0 (" not in source and "v3.1 (" not in source
     assert "connect-src 'none'" in source and "Inter" not in re.sub(r"(?i)internal|interval|interact|intern", "", source)
     assert "<script src" not in source and not re.search(r"\bsk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}", source)
-    rows = re.findall(r"<th scope=\"row\">([^<]+)</th><td>([\d.]+)</td><td>([\d.]+)</td><td>([\d.]+)</td>", source)
-    assert [r[0] for r in rows] == ["Maskeleme", "Geri çözme", "Defter kaydı", "İstek başına toplam"]
+    rows = re.findall(r"<th scope=\"row\"[^>]*>([^<]+)</th><td>([\d.]+)</td><td>([\d.]+)</td><td>([\d.]+)</td>", source)
+    assert [r[0] for r in rows] == ["Tokenize", "Detokenize", "Ledger append", "Total per request"]
     for _, p50, p95, p99 in rows:
         assert 0 < float(p50) <= float(p95) <= float(p99) < 50
-    assert "geri çözme hatası, defter zinciri geçerli" in source and "7.17 ms" in source and "134.6 istek/sn" in source
+    assert "round-trip mismatches, ledger chain valid" in source and "7.17 ms" in source and "134.6" in source
 
 
 def test_checkout_link_is_https_only_and_absent_without_a_url(tmp_path, monkeypatch):
     monkeypatch.delenv("VERITAS_CHECKOUT_URL", raising=False)
     plain = build_site.build(tmp_path / "plain.html", requests=20).read_text(encoding="utf-8")
-    assert ">Satın al<" not in plain and 'href="#"' not in plain and "henüz yayında değil" in plain
+    assert ">Buy now<" not in plain and 'href="#"' not in plain and "not live yet" in plain
     linked = build_site.build(tmp_path / "linked.html", checkout_url="https://pay.example.com/checkout?plan=pilot&x=1", requests=20).read_text(encoding="utf-8")
-    assert 'href="https://pay.example.com/checkout?plan=pilot&amp;x=1"' in linked and ">Satın al<" in linked
+    assert 'href="https://pay.example.com/checkout?plan=pilot&amp;x=1"' in linked and ">Buy now<" in linked
     monkeypatch.setenv("VERITAS_CHECKOUT_URL", "https://pay.example.com/env")
     assert 'href="https://pay.example.com/env"' in build_site.build(tmp_path / "env.html", requests=20).read_text(encoding="utf-8")
     for bad in ("http://pay.example.com", "javascript:alert(1)", "https://x.example.com/a b", 'https://x.example.com/"><script>'):
